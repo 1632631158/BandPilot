@@ -24,6 +24,7 @@ val releaseKeyAlias = signingValue("keyAlias", "BANDPILOT_KEY_ALIAS")
 val releaseKeyPassword = signingValue("keyPassword", "BANDPILOT_KEY_PASSWORD")
 val canSignRelease = releaseStoreFile?.exists() == true &&
     releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
+val preferDomesticMirrors = System.getenv("CI").isNullOrBlank()
 
 android {
     namespace = "io.bandpilot.app"
@@ -87,9 +88,13 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
-            // Robolectric 运行时要从仓库拉 android-all jar；默认走国内镜像，海外环境可自行改回 mavenCentral。
-            it.systemProperty("robolectric.dependency.repo.url", "https://maven.aliyun.com/repository/public")
-            it.systemProperty("robolectric.dependency.repo.id", "aliyun")
+            // Robolectric 运行时要从仓库拉 android-all jar；国内本机走镜像，CI 走 Maven Central。
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                if (preferDomesticMirrors) "https://maven.aliyun.com/repository/public"
+                else "https://repo1.maven.org/maven2",
+            )
+            it.systemProperty("robolectric.dependency.repo.id", if (preferDomesticMirrors) "aliyun" else "mavenCentral")
             it.maxHeapSize = "2g"
         }
     }

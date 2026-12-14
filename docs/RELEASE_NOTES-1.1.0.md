@@ -2,7 +2,7 @@
 
 > **BandPilot 可能动了一些人的蛋糕。** 项目随时可能因不可抗力因素下架、停止维护或删除。需要的话请尽快下载、Star 或 Fork 留档，且用且珍惜。
 
-- 下载：[BandPilot-1.1.0-glass-android14plus.apk](../dist/BandPilot-1.1.0-glass-android14plus.apk) · [GitHub Release](https://github.com/wangruxiang162-arch/BandPilot/releases/tag/v1.1.0)
+- 下载：[BandPilot-1.1.0-glass-android14plus.apk](../dist/BandPilot-1.1.0-glass-android14plus.apk) · [GitHub Release](https://github.com/budongdaimadejilao/BandPilot/releases/tag/v1.1.0)
 - 校验和：`391783df8659cf2d4989e9eb7bba63d3adb3115f05e62b9628c8a9d04efa59c9`
 - 安装说明：[INSTALL.md](INSTALL.md)
 - 基于 1.0.2 源码构建。versionCode 4 / versionName 1.1.0，签名沿用原 `bandpilot-release.jks`，证书 SHA-256 不变，可直接覆盖安装 1.0.0 / 1.0.2。

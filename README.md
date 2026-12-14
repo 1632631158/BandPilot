@@ -52,7 +52,7 @@
 | 安装说明 | [`docs/INSTALL.md`](docs/INSTALL.md) |
 | 更新说明 | [`docs/RELEASE_NOTES-1.1.0.md`](docs/RELEASE_NOTES-1.1.0.md) |
 | USB 安装脚本 | [`dist/adb_install.bat`](dist/adb_install.bat) |
-| 发布页 | [GitHub Releases · v1.1.0](https://github.com/wangruxiang162-arch/BandPilot/releases/tag/v1.1.0) |
+| 发布页 | [GitHub Releases · v1.1.0](https://github.com/budongdaimadejilao/BandPilot/releases/tag/v1.1.0) |
 | 界面预览 | [`docs/preview.html`](docs/preview.html)（下载后用浏览器打开） |
 
 快速安装：

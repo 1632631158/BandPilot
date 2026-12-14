@@ -13,7 +13,7 @@
 | [`dist/BandPilot-1.1.0-glass-android14plus.apk.sha256`](../dist/BandPilot-1.1.0-glass-android14plus.apk.sha256) | APK 校验和 |
 | [`dist/adb_install.bat`](../dist/adb_install.bat) | 插 USB 后双击：空间诊断 + root 兜底安装 |
 | [`ios/`](../ios/) | iOS 工程源码，在 Mac 上构建未签名 IPA |
-| [GitHub Release](https://github.com/wangruxiang162-arch/BandPilot/releases/tag/v1.1.0) | 发布页与可下载附件 |
+| [GitHub Release](https://github.com/budongdaimadejilao/BandPilot/releases/tag/v1.1.0) | 发布页与可下载附件 |
 
 ## 环境要求
 

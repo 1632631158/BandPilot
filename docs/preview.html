@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BandPilot 1.1.0 · 玻璃质感版预览</title>
+<style>
+  :root{
+    --text:#0b1a2b; --text2:#51637a; --text3:#8797ac;
+    --accent:#16b364; --accent2:#1d8cff; --accent3:#7a63ff;
+    --glass:rgba(255,255,255,.58); --stroke:rgba(255,255,255,.75);
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-height:100vh; color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    background:#f2f6fc;
+    background-image:
+      radial-gradient(60vw 55vw at 8% 4%, rgba(63,217,138,.72), transparent 62%),
+      radial-gradient(55vw 50vw at 96% 14%, rgba(87,182,255,.66), transparent 64%),
+      radial-gradient(62vw 58vw at 2% 62%, rgba(169,139,255,.5), transparent 64%),
+      radial-gradient(56vw 52vw at 98% 82%, rgba(79,224,210,.55), transparent 64%),
+      radial-gradient(40vw 38vw at 52% 44%, rgba(255,195,107,.35), transparent 66%);
+    background-attachment:fixed;
+  }
+  .wrap{max-width:1240px;margin:0 auto;padding:36px 22px 64px}
+  .hero{
+    background:var(--glass);border:1px solid var(--stroke);border-radius:28px;padding:26px 28px;
+    backdrop-filter:blur(26px) saturate(140%);-webkit-backdrop-filter:blur(26px) saturate(140%);
+    box-shadow:0 18px 50px rgba(20,60,100,.10), inset 0 1px 0 rgba(255,255,255,.8);
+  }
+  .brand{display:flex;align-items:center;gap:14px}
+  .logo{
+    width:48px;height:48px;border-radius:15px;display:grid;place-items:center;color:#fff;font-weight:800;font-size:22px;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    box-shadow:0 8px 20px rgba(22,179,100,.28);
+  }
+  h1{margin:0;font-size:26px;letter-spacing:.3px}
+  .sub{color:var(--text2);font-size:13px;margin-top:4px}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:600;
+    background:rgba(22,179,100,.13);color:var(--accent);border:1px solid rgba(22,179,100,.25)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;margin-top:26px}
+  .card{
+    background:var(--glass);border:1px solid var(--stroke);border-radius:22px;padding:18px 18px 16px;
+    backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);
+    box-shadow:0 12px 34px rgba(20,60,100,.08), inset 0 1px 0 rgba(255,255,255,.75);
+  }
+  .card h3{margin:0 0 6px;font-size:15px}
+  .card p{margin:0;color:var(--text2);font-size:12.5px;line-height:1.7}
+  .tag{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;margin:8px 6px 0 0;
+    background:rgba(11,26,43,.07);color:var(--text2)}
+  .shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:22px;margin-top:30px}
+  .shot{text-align:center}
+  .phone{
+    display:inline-block;width:100%;max-width:300px;border-radius:34px;padding:8px;
+    background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.85);
+    box-shadow:0 22px 50px rgba(20,50,90,.18), inset 0 1px 0 rgba(255,255,255,.9);
+    backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  }
+  .phone img{display:block;width:100%;border-radius:27px}
+  .cap{font-size:13px;font-weight:600;margin-top:12px}
+  .cap small{display:block;font-weight:400;color:var(--text2);margin-top:3px;font-size:11.5px}
+  .dark-band{margin-top:44px;padding:26px;border-radius:30px;background:rgba(8,14,26,.72);border:1px solid rgba(255,255,255,.14);
+    backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);color:#f2f7ff}
+  .dark-band .cap{color:#f2f7ff}.dark-band .cap small{color:#a9b9d0}
+  .dark-band .phone{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18);box-shadow:0 22px 50px rgba(0,0,0,.45)}
+  .foot{margin-top:34px;color:var(--text2);font-size:12px;line-height:1.8}
+  code{background:rgba(11,26,43,.07);padding:2px 6px;border-radius:6px;font-size:12px}
+  .hash{word-break:break-all}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div class="brand">
+      <div class="logo">A</div>
+      <div>
+        <h1>BandPilot <span style="font-weight:500;font-size:17px;color:var(--text2)">频段领航 · 1.1.0 玻璃质感版</span></h1>
+        <div class="sub">每个运营商最优频段的「一键强锁」重构 · 酷安风毛玻璃 UI · Android 14+</div>
+      </div>
+    </div>
+    <div style="margin-top:16px">
+      <span class="pill">versionCode 4 · 1.1.0</span>
+      <span class="pill" style="background:rgba(29,140,255,.12);color:var(--accent2);border-color:rgba(29,140,255,.25)">同签名可覆盖安装 1.0.2</span>
+      <span class="pill" style="background:rgba(122,99,255,.12);color:var(--accent3);border-color:rgba(122,99,255,.25)">13 项单测 + 468 项数据校验全过</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>① 三策略 · 每个运营商的最优频段</h3>
+      <p>峰值(93/7) / 均衡(55/45，默认) / 覆盖(20/80)，与 31 家运营商的部署 hint 校准：移动 峰值 n79 / 均衡 n41 / 覆盖 n28；联通·电信 均衡 n78；电信覆盖 n5。</p>
+      <span class="tag">峰值</span><span class="tag">均衡</span><span class="tag">覆盖</span>
+    </div>
+    <div class="card">
+      <h3>② 组合强锁 · 走远不失联</h3>
+      <p>方案 = 主频段 + 同制式备选 + LTE 锚点前二。例：中国移动·均衡 → NR n41 / n28 + LTE B41 / B3。毫米波永不作为主锁频段。</p>
+      <span class="tag">主备双锁</span><span class="tag">LTE 锚点</span><span class="tag">排除毫米波</span>
+    </div>
+    <div class="card">
+      <h3>③ 强锁闭环 · 可验证可回退</h3>
+      <p>写入 → Quectel 回读校验（不一致重试）→ 等待驻留 → 未驻留自动降级只锁主频段 → 仍失败自动恢复自动选网。只有制式通道时如实提示"锁不到具体频段"。</p>
+      <span class="tag">回读校验</span><span class="tag">自动降级</span><span class="tag">自动恢复</span>
+    </div>
+    <div class="card">
+      <h3>④ 实测驱动 · 持久化实测库</h3>
+      <p>本机扫频/观测的速率落盘，跨启动参与加权：先验 42% + 实测 58%。320Mbps 的 n28 实测可反超 n41 先验；20Mbps 的慢实测不会。</p>
+      <span class="tag">实测 58%</span><span class="tag">跨启动保留</span><span class="tag">可翻转结论</span>
+    </div>
+    <div class="card">
+      <h3>⑤ 酷安风玻璃质感</h3>
+      <p>极光渐变背景 + 真实 RenderEffect 模糊底层 + 半透明奶白渐变 + 顶部斜高光 + 磨砂噪点 + 上亮下暗玻璃描边；浅/深双主题跟随系统，Edge-to-Edge。</p>
+      <span class="tag">Glassmorphism</span><span class="tag">深浅双主题</span><span class="tag">底部胶囊导航</span>
+    </div>
+    <div class="card">
+      <h3>⑥ 手动运营商 · 单频段强锁</h3>
+      <p>点运营商名可在 31 家中手动切换或恢复自动识别；频段页点按任意频段可单独强锁（NR 自动带 LTE 锚点），支持 NR/LTE 过滤。</p>
+      <span class="tag">31 家运营商</span><span class="tag">单频段强锁</span><span class="tag">落盘记录</span>
+    </div>
+  </div>
+
+  <div class="shots">
+    <div class="shot"><div class="phone"><img src="screenshots/overview.png" alt="概览"></div>
+      <div class="cap">概览 · Hero 强锁卡<small>策略分段 / 最优频段徽章 / 评分环 / 组合标签 / 强锁按钮</small></div></div>
+    <div class="shot"><div class="phone"><img src="screenshots/bands.png" alt="频段"></div>
+      <div class="cap">频段 · 排行与单锁<small>全部 / NR / LTE 过滤，点按任意行单独强锁</small></div></div>
+    <div class="shot"><div class="phone"><img src="screenshots/cells.png" alt="小区"></div>
+      <div class="cap">小区 · 信号与诊断<small>RSRP / SINR / RSRQ、设备画像、通道能力逐项</small></div></div>
+    <div class="shot"><div class="phone"><img src="screenshots/tools.png" alt="工具"></div>
+      <div class="cap">工具 · 磁贴与日志<small>扫描 / 观测 / 测速 / 工程模式 / 导出 / 恢复</small></div></div>
+  </div>
+
+  <div class="dark-band">
+    <div class="brand">
+      <div class="logo" style="background:linear-gradient(135deg,#3ddc84,#58b8ff,#a594ff)">A</div>
+      <div>
+        <h1 style="font-size:20px">深色主题</h1>
+        <div class="sub" style="color:#a9b9d0">跟随系统自动切换，玻璃卡片在深色极光上保持通透与对比度</div>
+      </div>
+    </div>
+    <div class="shots">
+      <div class="shot"><div class="phone"><img src="screenshots/overview_dark.png" alt="深色概览"></div>
+        <div class="cap">深色 · 概览<small>毛玻璃 / 渐变按钮 / 评分环</small></div></div>
+      <div class="shot"><div class="phone"><img src="screenshots/bands_dark.png" alt="深色频段"></div>
+        <div class="cap">深色 · 频段排行<small>评分条与实测标签</small></div></div>
+    </div>
+  </div>
+
+  <div class="foot">
+    交付文件：<code>BandPilot-1.1.0-glass-android14plus.apk</code>（10.17 MB）· <code>安装说明.txt</code> · <code>更新说明-1.1.0.md</code><br>
+    APK SHA-256：<span class="hash">391783df8659cf2d4989e9eb7bba63d3adb3115f05e62b9628c8a9d04efa59c9</span><br>
+    签名证书：CN=BandPilot（证书 SHA-256 0ee6c8e4…30bf44，与 1.0.0 / 1.0.2 相同，可直接覆盖升级）<br>
+    页面截图由 Robolectric 原生图形离屏渲染生成（未连接真机/模拟器）。
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,109 @@
+package io.bandpilot.app.core
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 轻量持久化：
+ *  - 最近一次强锁记录（跨启动展示「上次强锁」）
+ *  - 本机实测频段速度库（扫频/观测的结果，参与推荐加权，不再随进程退出而丢失）
+ *  - 当前策略、手动指定的运营商
+ */
+class BandStore(ctx: Context) {
+
+    private val sp = ctx.getSharedPreferences("bandpilot_store", Context.MODE_PRIVATE)
+
+    var strategy: LockStrategy
+        get() = LockStrategy.of(sp.getString("strategy", LockStrategy.BALANCED.key))
+        set(v) {
+            sp.edit().putString("strategy", v.key).apply()
+        }
+
+    var manualCarrierId: String?
+        get() = sp.getString("manual_carrier", null)
+        set(v) {
+            val e = sp.edit()
+            if (v == null) e.remove("manual_carrier") else e.putString("manual_carrier", v)
+            e.apply()
+        }
+
+    fun loadMeasured(): MutableMap<String, Double> {
+        val m = LinkedHashMap<String, Double>()
+        val raw = sp.getString("measured", null) ?: return m
+        runCatching {
+            val o = JSONObject(raw)
+            for (k in o.keys()) {
+                val v = o.optDouble(k, 0.0)
+                if (v > 0.0) m[k] = v
+            }
+        }
+        return m
+    }
+
+    /** 合并新一轮实测并落盘：同一频段以最新一次实测为准。 */
+    fun mergeMeasured(new: Map<String, Double>): MutableMap<String, Double> {
+        val cur = loadMeasured()
+        cur.putAll(new)
+        val o = JSONObject()
+        for ((k, v) in cur) o.put(k, v)
+        sp.edit().putString("measured", o.toString()).apply()
+        return cur
+    }
+
+    fun clearMeasured() {
+        sp.edit().remove("measured").apply()
+    }
+
+    fun saveLastLock(rec: LockRecord?) {
+        if (rec == null) {
+            sp.edit().remove("last_lock").apply()
+            return
+        }
+        val o = JSONObject().apply {
+            put("ts", rec.ts)
+            put("carrierId", rec.carrierId)
+            put("carrierName", rec.carrierName)
+            put("strategyKey", rec.strategyKey)
+            put("nrBands", JSONArray(rec.nrBands))
+            put("lteBands", JSONArray(rec.lteBands))
+            put("primaryRat", rec.primaryRat)
+            put("primaryBand", rec.primaryBand)
+            put("backendId", rec.backendId)
+            put("backendTitle", rec.backendTitle)
+            put("ok", rec.ok)
+            put("verified", rec.verified)
+            put("note", rec.note)
+        }
+        sp.edit().putString("last_lock", o.toString()).apply()
+    }
+
+    fun loadLastLock(): LockRecord? {
+        val raw = sp.getString("last_lock", null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            LockRecord(
+                ts = o.optLong("ts", 0L),
+                carrierId = o.optString("carrierId", ""),
+                carrierName = o.optString("carrierName", ""),
+                strategyKey = o.optString("strategyKey", LockStrategy.BALANCED.key),
+                nrBands = intList(o.optJSONArray("nrBands")),
+                lteBands = intList(o.optJSONArray("lteBands")),
+                primaryRat = o.optString("primaryRat", "NR"),
+                primaryBand = o.optInt("primaryBand", -1),
+                backendId = o.optString("backendId", ""),
+                backendTitle = o.optString("backendTitle", ""),
+                ok = o.optBoolean("ok", false),
+                verified = o.optBoolean("verified", false),
+                note = o.optString("note", ""),
+            )
+        }.getOrNull()
+    }
+
+    private fun intList(a: JSONArray?): List<Int> {
+        if (a == null) return emptyList()
+        val out = ArrayList<Int>(a.length())
+        for (i in 0 until a.length()) out.add(a.optInt(i))
+        return out
+    }
+}

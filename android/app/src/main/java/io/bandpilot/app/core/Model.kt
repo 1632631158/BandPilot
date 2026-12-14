@@ -1,0 +1,204 @@
+package io.bandpilot.app.core
+
+/** LTE 频段元数据，字段与 3GPP TS 36.101 Table 5.7.3-1 对应。 */
+data class LteBand(
+    val b: Int,
+    val name: String,
+    val duplex: String,
+    val dlLow: Double,
+    val earfcnLo: Int,
+    val earfcnHi: Int,
+    val maxBw: Int,
+)
+
+/** NR 频段元数据，字段与 3GPP TS 38.104 Table 5.4.2.1-1 对应。 */
+data class NrBand(
+    val b: Int,
+    val name: String,
+    val duplex: String,
+    val fLow: Int,
+    val fHigh: Int,
+    val arfcnLo: Int,
+    val arfcnHi: Int,
+    val maxBw: Int,
+) {
+    val isMmWave: Boolean get() = b >= 257
+    /** 频段总带宽（MHz），用于容量评分。 */
+    val spanMhz: Int get() = fHigh - fLow
+}
+
+/** 运营商在某频段上的部署评级。score = 理论峰值能力，cov = 覆盖/穿透能力。 */
+data class BandRank(
+    val rat: String,
+    val band: Int,
+    val bw: Int,
+    val score: Int,
+    val cov: Int,
+    val role: String,
+    val note: String,
+)
+
+data class Carrier(
+    val id: String,
+    val name: String,
+    val short: String,
+    val country: String,
+    val mcc: String,
+    val mnc: List<String>,
+    val spn: List<String>,
+    val rank: List<BandRank>,
+    val fastest: String,
+    val balanced: String,
+    val coverage: String,
+) {
+    /** PLMN 如 46000 */
+    fun plmns(): List<String> = mnc.map { mcc + it }
+
+    fun nrRanks(): List<BandRank> = rank.filter { it.rat == "NR" }.sortedByDescending { it.score }
+    fun lteRanks(): List<BandRank> = rank.filter { it.rat == "LTE" }.sortedByDescending { it.score }
+}
+
+/** 强锁策略：同一张卡在不同场景下「最好的频段」并不是同一个。 */
+enum class LockStrategy(val key: String, val label: String, val desc: String) {
+    PEAK("peak", "峰值", "追求最高理论速率，优先大带宽高频段"),
+    BALANCED("balanced", "均衡", "容量与覆盖折中，日常最稳（推荐）"),
+    COVERAGE("coverage", "覆盖", "优先信号穿透与稳定驻留，室内/郊区首选"),
+    ;
+
+    companion object {
+        fun of(key: String?): LockStrategy = entries.firstOrNull { it.key == key } ?: BALANCED
+
+        /** 把数据集里的提示串（如 "n41" / "B3" / "n8"）解析成 (RAT, band)。 */
+        fun parseHint(hint: String?): Pair<String, Int>? {
+            val s = hint?.trim()?.uppercase().orEmpty()
+            if (s.length < 2) return null
+            val num = s.substring(1).toIntOrNull() ?: return null
+            return when (s[0]) {
+                'N' -> "NR" to num
+                'B' -> "LTE" to num
+                else -> null
+            }
+        }
+    }
+}
+
+data class Recommendation(
+    val rat: String,
+    val band: Int,
+    val bw: Int,
+    val role: String,
+    val note: String,
+    val baseScore: Int,
+    val cov: Int,
+    val finalScore: Double,
+    val isCurrent: Boolean,
+    val measuredMbps: Double?,
+    val bandLabel: String,
+)
+
+/**
+ * 「该运营商当前最优频段」的可执行方案：
+ * 主频段 + 同制式备选（防止走远一步就失联）+ LTE 锚点集合 + 解释。
+ */
+data class LockPlan(
+    val strategy: LockStrategy,
+    val carrierName: String,
+    val generic: Boolean,
+    val nrPrimary: Int?,
+    val nrBands: List<Int>,
+    val ltePrimary: Int?,
+    val lteBands: List<Int>,
+    val primaryScore: Double,
+    val primaryRole: String,
+    val primaryBw: Int,
+    val primaryName: String,
+    val measuredMbps: Double?,
+    val reason: String,
+) {
+    val primaryRat: String get() = if (nrPrimary != null) "NR" else "LTE"
+    val primaryBand: Int get() = nrPrimary ?: ltePrimary ?: -1
+    val hasTarget: Boolean get() = nrPrimary != null || ltePrimary != null
+
+    fun targetLine(): String = buildString {
+        if (nrBands.isNotEmpty()) append("NR ").append(nrBands.joinToString(" / ") { "n$it" })
+        if (nrBands.isNotEmpty() && lteBands.isNotEmpty()) append("  +  ")
+        if (lteBands.isNotEmpty()) append("LTE ").append(lteBands.joinToString(" / ") { "B$it" })
+        if (nrBands.isEmpty() && lteBands.isEmpty()) append("无可用目标")
+    }
+}
+
+/** 一次强锁执行的结果，供 UI 展示并落盘为「上次锁定」。 */
+data class LockOutcome(
+    val ok: Boolean,
+    val verified: Boolean,
+    val plan: LockPlan,
+    val backendId: String,
+    val backendTitle: String,
+    val steps: List<String>,
+    val observedBand: String?,
+    val note: String,
+    val ts: Long = System.currentTimeMillis(),
+)
+
+/** 持久化到本地的最近一次锁定记录。 */
+data class LockRecord(
+    val ts: Long,
+    val carrierId: String,
+    val carrierName: String,
+    val strategyKey: String,
+    val nrBands: List<Int>,
+    val lteBands: List<Int>,
+    val primaryRat: String,
+    val primaryBand: Int,
+    val backendId: String,
+    val backendTitle: String,
+    val ok: Boolean,
+    val verified: Boolean,
+    val note: String,
+)
+
+data class CellSample(
+    val rat: String,          // NR / LTE / WCDMA / GSM
+    val band: Int?,           // null = 未能解析
+    val bandInferred: Boolean = false,
+    val arfcn: Int?,
+    val mhz: Double?,
+    val rsrp: Int?,
+    val rsrq: Int?,
+    val sinr: Int?,
+    val level: Int,
+    val pci: Int?,
+    val ts: Long = System.currentTimeMillis(),
+) {
+    val label: String
+        get() = buildString {
+            append(rat)
+            if (band != null) append(" n").append(band)
+            if (bandInferred) append("?")
+        }
+
+    fun shortBand(): String = if (rat == "NR") "n${band ?: "?"}" else "B${band ?: "?"}"
+}
+
+data class SpeedResult(
+    val downMbps: Double = 0.0,
+    val upMbps: Double? = null,
+    val latencyMs: Double = 0.0,
+    val jitterMs: Double = 0.0,
+    val bytes: Long = 0,
+    val durMs: Long = 0,
+    val ok: Boolean = false,
+    val err: String? = null,
+) {
+    fun short(): String = if (!ok) "测速失败: ${err ?: "unknown"}"
+    else String.format("%.1f↓ %.1f↑ %dms", downMbps, upMbps ?: 0.0, latencyMs.toInt())
+}
+
+data class ProbeResult(val available: Boolean, val detail: String)
+
+data class OpResult(val ok: Boolean, val detail: String)
+
+data class ShellResult(val code: Int, val out: String, val err: String) {
+    val ok: Boolean get() = code == 0
+    fun compact(): String = (out + "\n" + err).trim().replace(Regex("\\s+"), " ").take(400)
+}

@@ -1,0 +1,25 @@
+# Android / Gradle build output
+.gradle/
+**/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# IDE and tooling
+.idea/
+*.iml
+.kotlin/
+captures/
+*.hprof
+*.log
+
+# iOS / macOS
+ios/build/
+ios/BandPilot.xcodeproj/
+DerivedData/
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc

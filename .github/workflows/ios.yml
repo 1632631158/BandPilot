@@ -1,0 +1,48 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Archive unsigned app
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project BandPilot.xcodeproj \
+            -scheme BandPilot \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/BandPilot.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          mkdir -p build/Payload
+          cp -R build/BandPilot.xcarchive/Products/Applications/BandPilot.app build/Payload/
+          cd build && zip -qr BandPilot-unsigned.ipa Payload
+          ls -lh BandPilot-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bandpilot-ipa
+          path: ios/build/BandPilot-unsigned.ipa

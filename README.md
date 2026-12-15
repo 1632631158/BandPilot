@@ -31,7 +31,7 @@
 | 芯片与基带识别 | SoC 目录（骁龙 / 天玑 / Exynos / 麒麟 / 展锐 / Tensor / Apple A 目录）；营销机型名、基带厂商双路推断 |
 | 下发基站信息 | 小区页新增：NCI/CI、TAC、PCI、ARFCN、带宽、RSRP/RSRQ/SINR/RSSI、CQI/TA、NR CSI-RS、SIM 卡槽、邻区、AT 直读 QENG |
 | 自动匹配方案 | 按 5G 能力、驻留频段/信号、实测速率自动在峰值/均衡/覆盖间匹配；4G 终端自动切 LTE 主锁；长按策略条恢复自动 |
-| 启动海报弹窗 | 启动首页展示求助海报（赞赏码 + 爷爷治疗说明），5 秒倒计时结束自动关闭，可点「跳过」/X/外部/返回键提前关闭 |
+| 启动海报弹窗 | 启动首页展示以原始海报为底图的求助开屏（原始赞赏码与「自愿赠予」等原文完整保留），5 秒倒计时结束自动关闭，可点「跳过」/X/外部/返回键提前关闭 |
 | 频段知识库 | 31 个 LTE 频段、27 个 NR 频段；源自 3GPP TS 36.101 / TS 38.104 的 ARFCN 换算与反解 |
 | 三种策略 | **峰值**（容量 93% + 覆盖 7%）、**均衡**（55% + 45%，默认）、**覆盖**（20% + 80%） |
 | 组合强锁 | 主频段 + 同制式备选 + LTE 锚点前二；毫米波不进入强锁主频段，降低「一锁就失联」的概率 |
@@ -47,17 +47,18 @@
 
 ## 下载与安装
 
-当前版本：**1.2.3「求助赞赏弹窗 · 5 秒倒计时 · 锁频探测增强 · iOS 16+」**（versionCode 8，Android 10+，minSdk 29；启动弹窗加入爷爷治疗求助说明与赞赏码，AT 探测增加动态串口/波特率兜底与特权变化重探，iOS 端同步弹窗并下调至 iOS 16）。
+当前版本：**1.2.4「完整保留原始赞赏码 · 无损求助开屏 · 5 秒倒计时 · iOS 16+」**（versionCode 9，Android 10+，minSdk 29；以你提供的原始海报为底图，不重采样赞赏码、不删除原海报文字，改用无损 PNG；在赞赏码上下留白写入完整求助说明；启动弹窗与 1.2.3 相同的 5 秒倒计时交互）。
 
 | 文件 | 位置 |
 | --- | --- |
-| 安装包 APK | [`dist/BandPilot-1.2.3-android10plus.apk`](dist/BandPilot-1.2.3-android10plus.apk) |
-| APK SHA-256 | `afdbb515a694575ab2a241a4fd4c38a73a376874b344b602281067e3c0b77478` |
-| 校验和文件 | [`dist/BandPilot-1.2.3-android10plus.apk.sha256`](dist/BandPilot-1.2.3-android10plus.apk.sha256) |
-| iOS 未签名 IPA | [`dist/BandPilot-1.2.3-unsigned.ipa`](dist/BandPilot-1.2.3-unsigned.ipa) |
-| IPA SHA-256 | `dac662e1e16d6cede25348898aa60b7f01a2f5577d85e4ee72a80c8632d39be2` |
-| IPA 校验和文件 | [`dist/BandPilot-1.2.3-unsigned.ipa.sha256`](dist/BandPilot-1.2.3-unsigned.ipa.sha256) |
+| 安装包 APK | [`dist/BandPilot-1.2.4-android10plus.apk`](dist/BandPilot-1.2.4-android10plus.apk) |
+| APK SHA-256 | `a0252d63e4fd7085083a8c4b4cd3e59b18f9249ee37282403ad82957ba552809` |
+| 校验和文件 | [`dist/BandPilot-1.2.4-android10plus.apk.sha256`](dist/BandPilot-1.2.4-android10plus.apk.sha256) |
+| iOS 未签名 IPA | [`dist/BandPilot-1.2.4-unsigned.ipa`](dist/BandPilot-1.2.4-unsigned.ipa) |
+| IPA SHA-256 | `222e891e4f422204d2cf5510d523e2cd498af2e38bf4f92131cc0820d71c00e1` |
+| IPA 校验和文件 | [`dist/BandPilot-1.2.4-unsigned.ipa.sha256`](dist/BandPilot-1.2.4-unsigned.ipa.sha256) |
 | 安装说明 | [`docs/INSTALL.md`](docs/INSTALL.md) |
+| 更新说明 1.2.4 | [`docs/RELEASE_NOTES-1.2.4.md`](docs/RELEASE_NOTES-1.2.4.md) |
 | 更新说明 1.2.3 | [`docs/RELEASE_NOTES-1.2.3.md`](docs/RELEASE_NOTES-1.2.3.md) |
 | 更新说明 1.2.2 | [`docs/RELEASE_NOTES-1.2.2.md`](docs/RELEASE_NOTES-1.2.2.md) |
 | 更新说明 1.2.1 | [`docs/RELEASE_NOTES-1.2.1.md`](docs/RELEASE_NOTES-1.2.1.md) |
@@ -76,7 +77,7 @@
 5. 测试前确认「恢复默认」可用。建议先备份当前 APK / 关键数据，再在可接受范围内测试。
 
 > [!IMPORTANT]
-> 1.2.3 的 Shizuku 远程执行、各芯片厂商真机 AT 节点权限与时序、厂商工程 Activity 拉起**尚未在实体手机上逐项验证**（验证覆盖到 48 项单测、Android 10/14 启动冒烟和离屏 UI，但构建环境未连接真机/模拟器）。不同厂商对 AT 节点、`su` 与 Shizuku 的限制差异很大，实际效果取决于机型、基带与运营商现网覆盖。运营商部署评级仅作参考，本机实测才是结论。
+> 1.2.4 的 Shizuku 远程执行、各芯片厂商真机 AT 节点权限与时序、厂商工程 Activity 拉起**尚未在实体手机上逐项验证**（验证覆盖到 48 项单测、Android 10/14 启动冒烟和离屏 UI，但构建环境未连接真机/模拟器）。原始赞赏码与「自愿赠予」区域已与底图逐像素比对；APK 与 iOS IPA 内嵌资源均已核对。不同厂商对 AT 节点、`su` 与 Shizuku 的限制差异很大，实际效果取决于机型、基带与运营商现网覆盖。运营商部署评级仅作参考，本机实测才是结论。
 
 ## 界面预览
 
@@ -86,11 +87,11 @@
   <img src="docs/screenshots/overview_dark.png" width="31%" alt="概览（深色）">
 </p>
 <p align="center">
-  <img src="docs/screenshots/poster-1.2.3.png" width="31%" alt="1.2.3 求助赞赏弹窗（5 秒倒计时）">
+  <img src="docs/screenshots/poster-1.2.4.png" width="31%" alt="1.2.4 求助赞赏弹窗（原始赞赏码完整保留 + 5 秒倒计时）">
   <img src="docs/screenshots/overview-1.2.0.png" width="31%" alt="1.2.0 概览（智能匹配 / ADB 授权）">
   <img src="docs/screenshots/cells-1.2.0.png" width="31%" alt="1.2.0 下发基站信息">
 </p>
-<p align="center"><sub>1.2.3 启动弹窗：爷爷治疗求助海报（赞赏码周围含求助与善款用途说明）+ 5 秒倒计时 + 跳过；1.2.0 的智能匹配与下发基站卡片保留。截图由 Robolectric 原生图形离屏渲染，图中数据为演示数据，不代表真机实测。</sub></p>
+<p align="center"><sub>1.2.4 启动弹窗：以原始海报为底图、赞赏码与「自愿赠予」等原文完整保留（无损 PNG），在赞赏码上下留白加入爷爷治疗求助说明，5 秒倒计时 + 独立底栏 + 跳过；1.2.0 的智能匹配与下发基站卡片保留。截图由 Robolectric 原生图形离屏渲染，图中数据为演示数据，不代表真机实测。</sub></p>
 
 四页结构：
 
@@ -101,7 +102,17 @@
 
 更多截图（`cells.png`、`tools.png`、`bands_dark.png`）和玻璃质感的 HTML 预览见 [`docs/preview.html`](docs/preview.html)。
 
-## 1.2.3 更新亮点（求助赞赏弹窗 + 锁频探测增强）
+## 1.2.4 更新亮点（完整保留原始赞赏码）
+
+- **原始赞赏码完整保留**：直接以用户提供的原始海报为底图，不再重采样赞赏码，不删除「自愿赠予」等原海报文字；仅修改白色留白区。
+- **无损 PNG**：`assets/launch_poster.png` 与 iOS `Resources/launch_poster.png` 采用无损格式，APK、IPA 内嵌资源的赞赏码/头像/点赞徽标/「自愿赠予」区域均与底图逐像素一致。
+- **求助说明**：仅在赞赏码上方留白加入「目前爷爷确诊肺癌晚期，」「需资金医治，还请各位多多支持。」，下方留白加入「后续若有善款将全部用于爷爷治疗。」。
+- **开屏弹窗**：保留 1.2.3 的 5 秒倒计时、进度条、独立底栏、跳过/X/外部/返回键关闭与淡入动效。
+- **iOS**：同一张无损 PNG，最低 iOS 16.0；本次 CI（macos-15）实际构建 `BandPilot-1.2.4-unsigned.ipa`。
+- **验证**：48 项 Android 单测全过；468 项数据表校验通过；APK `apksigner` 与证书校验通过；iOS CI 构建成功且 CgBI 资源解码后赞赏码像素一致。
+- 详细见 [`docs/RELEASE_NOTES-1.2.4.md`](docs/RELEASE_NOTES-1.2.4.md)。
+
+## 1.2.3 更新亮点（历史）
 
 - **求助海报**：启动弹窗使用含赞赏码的完整海报；赞赏码周围写明「目前爷爷确诊肺癌晚期，需资金医治，还请各位多多支持。后续若有善款将全部用于爷爷治疗。」
 - **5 秒倒计时**：进度条 + 文案放在海报下方独立底栏，每秒刷新，满 5 秒自动关闭；「跳过」、X、点外部、返回键均可提前关闭，回调仅一次。
@@ -114,7 +125,7 @@
 
 ## 1.2.2 更新亮点（历史）
 
-- 启动弹窗 5 秒倒计时 + 跳过按钮；该版本曾使用纯品牌横幅启动图，1.2.3 已恢复为含赞赏码与求助说明的完整海报。
+- 启动弹窗 5 秒倒计时 + 跳过按钮；该版本曾使用纯品牌横幅启动图，1.2.4 已恢复为含原始赞赏码与完整求助说明的无损海报。
 - 详细见 [`docs/RELEASE_NOTES-1.2.2.md`](docs/RELEASE_NOTES-1.2.2.md)。
 
 ## 1.2.1 更新亮点（保留原有 AT，仅加健壮性 · 历史）
@@ -195,7 +206,7 @@ BandPilot/
 │       ├── ContentView.swift       # 概览 / 频段 / 实测 / 工具
 │       ├── LaunchPosterOverlay.swift # 5 秒求助弹窗（iOS 16+）
 │       ├── Core/{BandTables,Arfcn,AppModel,SpeedRunner}.swift
-│       └── Resources/{carrier_bands.json,launch_poster.jpg}
+│       └── Resources/{carrier_bands.json,launch_poster.png}
 ├── tests/verify_tables.py          # 数据表独立校验（468 项）
 ├── docs/                           # 安装说明、更新说明、能力矩阵、截图与 HTML 预览
 ├── dist/                           # APK、校验和、adb 安装脚本
@@ -220,7 +231,7 @@ gradle :app:assembleRelease --no-daemon
 - 公开仓库**不包含** `bandpilot-release.jks`，也不包含签名口令；`.gitignore` 会排除 `*.jks`、`keystore.properties` 和 `local.properties`。
 - 如果存在 `android/keystore.properties`，Gradle 会用它配置正式签名；否则读取 `BANDPILOT_STORE_FILE / BANDPILOT_STORE_PASSWORD / BANDPILOT_KEY_ALIAS / BANDPILOT_KEY_PASSWORD` 环境变量；两者都没有时自动回退 debug 签名，保证源码可直接编译安装测试包。
 - 自行构建的 debug 签名包无法覆盖官方 1.1.0，会提示签名不一致；需要卸载旧版或使用自己的正式密钥。
-- 发布页的 1.2.3 APK 由作者的原始密钥签名，证书 SHA-256：
+- 发布页的 1.2.4 APK 由作者的原始密钥签名，证书 SHA-256：
 
 ```text
 0ee6c8e49203e7dcc6ac5b91bae243fa336c26e155f82583dcccde5aa730bf44
@@ -244,7 +255,7 @@ iOS 产物必须在 macOS 上编译（Apple 工具链限定），Windows 侧只�
 ```bash
 cd ios
 brew install xcodegen
-./build_ipa.sh                      # → build/BandPilot-1.2.3-unsigned.ipa
+./build_ipa.sh                      # → build/BandPilot-1.2.4-unsigned.ipa
 ./build_ipa.sh resign "证书名"      # → build/BandPilot-resigned.ipa（可选）
 ```
 

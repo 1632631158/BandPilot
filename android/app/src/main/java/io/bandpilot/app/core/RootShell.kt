@@ -1,11 +1,97 @@
 package io.bandpilot.app.core
 
+import android.content.Context
+import android.content.pm.PackageManager
 import java.io.File
+import java.lang.reflect.Method
 import java.util.concurrent.TimeUnit
+import rikka.shizuku.Shizuku
 
 /**
- * 统一的 root / shell 执行器。所有需要特权的动作（AT 通道、settings、cmd phone）
- * 都过这里，避免各处重复写 ProcessBuilder 与超时处理。
+ * Shizuku（ADB 调试授权）桥接：
+ *  - Shizuku 运行在 adb shell(uid 2000) 或 root 下，把 binder 通过 ShizukuProvider 送进本应用；
+ *  - 应用获得动态授权后，可让 Shizuku 以 shell 身份执行命令（newProcess 反射调用）；
+ *  - 全程 runCatching 兜底：没装 Shizuku / 服务未启动 / 未授权都不会崩。
+ */
+object ShizukuBridge {
+    private val newProcessMethod: Method? by lazy {
+        runCatching {
+            Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java,
+            ).apply { isAccessible = true }
+        }.getOrNull()
+    }
+
+    fun isInstalled(ctx: Context): Boolean = runCatching {
+        ctx.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+        true
+    }.getOrDefault(false)
+
+    fun isAlive(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+
+    fun isGranted(): Boolean = runCatching {
+        isAlive() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    fun requestPermission(requestCode: Int) {
+        runCatching { Shizuku.requestPermission(requestCode) }
+    }
+
+    fun addPermissionListener(listener: Shizuku.OnRequestPermissionResultListener) {
+        runCatching { Shizuku.addRequestPermissionResultListener(listener) }
+    }
+
+    fun removePermissionListener(listener: Shizuku.OnRequestPermissionResultListener) {
+        runCatching { Shizuku.removeRequestPermissionResultListener(listener) }
+    }
+
+    fun addBinderListener(listener: Shizuku.OnBinderReceivedListener) {
+        runCatching { Shizuku.addBinderReceivedListenerSticky(listener) }
+    }
+
+    fun removeBinderListener(listener: Shizuku.OnBinderReceivedListener) {
+        runCatching { Shizuku.removeBinderReceivedListener(listener) }
+    }
+
+    /**
+     * 通过 Shizuku 服务启动远程 shell 进程并等待结束。
+     * Shizuku API 13 把 newProcess 设为私有（过渡用），这里反射调用；失败返回 null。
+     */
+    fun exec(cmd: String, timeoutMs: Long): ShellResult? {
+        if (!isGranted()) return null
+        val m = newProcessMethod ?: return null
+        return runCatching {
+            val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? Process ?: return@runCatching null
+            val out = StringBuilder()
+            val err = StringBuilder()
+            val tOut = Thread { runCatching { p.inputStream.bufferedReader().use { out.append(it.readText()) } } }
+            val tErr = Thread { runCatching { p.errorStream.bufferedReader().use { err.append(it.readText()) } } }
+            tOut.isDaemon = true
+            tErr.isDaemon = true
+            tOut.start()
+            tErr.start()
+            val limit = timeoutMs.coerceIn(500L, 120_000L)
+            val finished = runCatching { p.waitFor(limit, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!finished) {
+                runCatching { p.destroy() }
+                tOut.join(500)
+                tErr.join(500)
+                ShellResult(124, out.toString(), err.toString() + "\n[timeout ${limit}ms · Shizuku]")
+            } else {
+                tOut.join(800)
+                tErr.join(800)
+                ShellResult(p.exitValue(), out.toString(), err.toString())
+            }
+        }.getOrNull()
+    }
+}
+
+/**
+ * 统一特权执行器：root（su）优先，其次 Shizuku（ADB 调试授权），都没有时退回失败返回。
+ * 所有需要特权的动作（AT 通道、cmd phone、settings 写入、am start 工程模式）都过这里。
  */
 object RootShell {
 
@@ -13,18 +99,37 @@ object RootShell {
 
     fun isRoot(): Boolean {
         rootCached?.let { return it }
-        val r = run("id", 5_000)
+        val r = exec(listOf("su", "-c", "id"), 5_000)
         val ok = (r.out + r.err).contains("uid=0")
         rootCached = ok
         return ok
+    }
+
+    fun isShizuku(): Boolean = runCatching { ShizukuBridge.isGranted() }.getOrDefault(false)
+
+    /** root 或 Shizuku（ADB）任一可用即拥有特权 shell。 */
+    fun canElevated(): Boolean = isRoot() || isShizuku()
+
+    fun privilegeLabel(): String = when {
+        isRoot() -> "root"
+        isShizuku() -> "Shizuku ADB"
+        else -> "无特权"
     }
 
     fun invalidate() {
         rootCached = null
     }
 
-    /** 通过 su 执行；没有 root 时返回失败但不会抛异常。 */
-    fun run(cmd: String, timeoutMs: Long = 10_000): ShellResult = exec(listOf("su", "-c", cmd), timeoutMs)
+    /** 特权执行；无 root 时自动走 Shizuku（shell 身份），两者都没有返回明确错误。 */
+    fun run(cmd: String, timeoutMs: Long = 10_000): ShellResult {
+        if (isRoot()) return exec(listOf("su", "-c", cmd), timeoutMs)
+        if (isShizuku()) {
+            val r = ShizukuBridge.exec(cmd, timeoutMs)
+            if (r != null) return r
+            return ShellResult(-1, "", "Shizuku 执行失败（服务可能已停止）")
+        }
+        return ShellResult(126, "", "未获得 root 或 Shizuku 授权（仅应用权限）")
+    }
 
     /** 以当前应用 uid 执行，用于只读查询（getprop / settings get / dumpsys）。 */
     fun sh(cmd: String, timeoutMs: Long = 10_000): ShellResult = exec(listOf("sh", "-c", cmd), timeoutMs)
@@ -61,15 +166,19 @@ object RootShell {
 
     private fun timeup(ms: Long) = ms.coerceIn(500L, 120_000L)
 
-    /** 该路径是否存在（走 root，因为 /dev 下多数节点应用无权 stat）。 */
+    /** 该路径是否存在（特权 shell；无特权时退回应用侧 File.exists）。 */
     fun exists(path: String): Boolean {
-        val r = run("test -e $path && echo YES", 4_000)
-        return r.out.contains("YES")
+        if (canElevated()) {
+            val r = run("test -e $path && echo YES", 4_000)
+            if (r.out.contains("YES")) return true
+        }
+        return runCatching { File(path).exists() }.getOrDefault(false)
     }
 
     fun firstExisting(vararg paths: String): String? = paths.firstOrNull { exists(it) }
 
     fun which(bin: String): String? {
+        if (!canElevated()) return null
         val r = run("command -v $bin", 4_000)
         val line = r.out.lineSequence().firstOrNull { it.isNotBlank() }
         return line?.takeIf { r.ok && !it.contains("not found") }
@@ -77,12 +186,16 @@ object RootShell {
 }
 
 /**
- * 设备画像：判断基带厂商与平台，决定后续走哪条锁频通道。
- * 只用只读手段（getprop / /proc），不改任何状态。
+ * 设备画像：机型、SoC 型号、基带厂商、平台代号。
+ * 只用只读手段（getprop / /proc/cpuinfo / Build），不改任何状态。
  */
-class DeviceProfile(private val ctx: android.content.Context) {
+class DeviceProfile(private val ctx: Context) {
 
     private val cache = HashMap<String, String>()
+
+    private val cpuInfo: String by lazy {
+        runCatching { File("/proc/cpuinfo").readText() }.getOrDefault("")
+    }
 
     fun prop(key: String): String = cache.getOrPut(key) {
         runCatching {
@@ -93,62 +206,119 @@ class DeviceProfile(private val ctx: android.content.Context) {
         }.getOrDefault("")
     }
 
-    val manufacturer: String get() = prop("ro.product.manufacturer")
-    val brand: String get() = prop("ro.product.brand")
-    val model: String get() = prop("ro.product.model")
+    val manufacturer: String get() = prop("ro.product.manufacturer").ifBlank { android.os.Build.MANUFACTURER.orEmpty() }
+    val brand: String get() = prop("ro.product.brand").ifBlank { android.os.Build.BRAND.orEmpty() }
+    val model: String get() = prop("ro.product.model").ifBlank { android.os.Build.MODEL.orEmpty() }
+    val device: String get() = prop("ro.product.device").ifBlank { android.os.Build.DEVICE.orEmpty() }
+    val product: String get() = prop("ro.product.name").ifBlank { android.os.Build.PRODUCT.orEmpty() }
+
+    /** 营销机型名（部分厂商写入 ro.product.marketname / ro.product.vendor.marketname）。 */
+    val marketName: String
+        get() = listOf(
+            "ro.product.marketname", "ro.product.vendor.marketname", "ro.product.odm.marketname",
+            "ro.product.system.marketname", "ro.product.oplus.marketname", "ro.oppo.marketname",
+            "ro.vivo.market.name", "ro.vivo.product.marketname",
+        ).asSequence().map { prop(it) }.firstOrNull { it.isNotBlank() }.orEmpty()
+
     val board: String get() = prop("ro.board.platform").ifBlank { prop("ro.hardware") }
-    val socModel: String get() = prop("ro.soc.model").ifBlank { prop("ro.chipname") }
-    val baseband: String get() = prop("gsm.version.baseband").ifBlank { prop("ro.boot.baseband") }
+    val hardware: String get() = prop("ro.hardware")
+    val socRawProp: String get() = prop("ro.soc.model")
+    val socManufacturerProp: String get() = prop("ro.soc.manufacturer")
+    val socModel: String get() = socRawProp.ifBlank { prop("ro.chipname") }
     val buildId: String get() = prop("ro.build.display.id")
     val sdk: Int get() = android.os.Build.VERSION.SDK_INT
     val release: String get() = android.os.Build.VERSION.RELEASE
 
-    /** qualcomm / mediatek / exynos / kirin / unisoc / unknown */
-    val vendor: String
-        get() {
-            val blob = (board + " " + socModel + " " + prop("ro.hardware") + " " + baseband + " " + manufacturer).lowercase()
-            return when {
-                blob.contains("sm8") || blob.contains("sm7") || blob.contains("sm6") ||
-                    blob.contains("msm") || blob.contains("qcom") || blob.contains("qualcomm") ||
-                    blob.contains("kona") || blob.contains("lahaina") || blob.contains("taro") ||
-                    blob.contains("kalama") || blob.contains("pineapple") || blob.contains("sun") -> "qualcomm"
-                blob.contains("mt") || blob.contains("mediatek") || blob.contains("dimensity") -> "mediatek"
-                blob.contains("exynos") || blob.contains("samsung") && blob.contains("exynos") -> "exynos"
-                blob.contains("kirin") || blob.contains("hi3") || blob.contains("hisilicon") -> "kirin"
-                blob.contains("unisoc") || blob.contains("ums") || blob.contains("sc98") -> "unisoc"
-                else -> "unknown"
-            }
-        }
-
-    fun vendorLabel(): String = when (vendor) {
-        "qualcomm" -> "高通 Qualcomm"
-        "mediatek" -> "联发科 MediaTek"
-        "exynos" -> "三星 Exynos"
-        "kirin" -> "海思 Kirin"
-        "unisoc" -> "紫光展锐 UNISOC"
-        else -> "未识别"
+    /** 汇集所有可能携带芯片代号的来源，供目录匹配。 */
+    val socBlob: String by lazy {
+        buildString {
+            append(prop("ro.soc.model")).append(' ')
+            append(prop("ro.soc.manufacturer")).append(' ')
+            append(prop("ro.board.platform")).append(' ')
+            append(prop("ro.hardware")).append(' ')
+            append(prop("ro.chipname")).append(' ')
+            append(prop("ro.product.board")).append(' ')
+            append(prop("ro.boot.hardware")).append(' ')
+            append(prop("ro.mediatek.platform")).append(' ')
+            append(prop("ro.hardware.chipname")).append(' ')
+            append(prop("ro.board.platform.chipname")).append(' ')
+            append(manufacturer).append(' ')
+            append(board).append(' ')
+            // /proc/cpuinfo 的 Hardware / model name 行（Android 10/11 没有 ro.soc.model 时靠它）
+            cpuInfo.lineSequence().filter {
+                it.startsWith("Hardware", true) || it.startsWith("model name", true) || it.startsWith("Processor", true)
+            }.take(4).forEach { append(it).append(' ') }
+        }.trim()
     }
 
-    /** 常见 AT 通道候选，按命中概率排序。 */
-    fun atCandidates(): List<String> = listOf(
-        "/dev/at_mdm0",      // 多数高通机型暴露的 AT 口
-        "/dev/smd11",        // 高通老平台
-        "/dev/smd7",
-        "/dev/smd8",
-        "/dev/ttyHS0",       // 部分 MTK / 外挂模块
-        "/dev/ttyHS1",
-        "/dev/ttyGS0",
-        "/dev/ccci_uart1",   // MTK
-        "/dev/umts_at",
-        "/dev/radio_at",
-    )
+    val socInfo: SocInfo? by lazy { SocCatalog.match(socBlob) }
+
+    /** qualcomm / mediatek / exynos / kirin / unisoc / google / apple / unknown */
+    val vendor: String by lazy {
+        socInfo?.vendor ?: SocCatalog.vendorFromBlob(socBlob) ?: "unknown"
+    }
+
+    val socName: String get() = socInfo?.name ?: "未知芯片"
+
+    val basebandVersion: String
+        get() = listOf("gsm.version.baseband", "ro.boot.baseband", "ro.gsm.version.baseband", "gsm.version.baseband1")
+            .asSequence().map { prop(it) }.firstOrNull { it.isNotBlank() }.orEmpty()
+
+    val baseband: String get() = basebandVersion
+
+    val basebandVendor: String by lazy {
+        SocCatalog.vendorFromBaseband(basebandVersion) ?: socInfo?.basebandVendor
+            ?: when (vendor) {
+                "exynos" -> "samsung"
+                "kirin" -> "balong"
+                else -> vendor
+            }
+    }
+
+    fun vendorLabel(): String = SocCatalog.vendorLabel(vendor)
+
+    fun basebandLabel(): String = SocCatalog.basebandLabel(basebandVendor)
+
+    fun marketingModel(): String {
+        val m = marketName
+        val base = "$manufacturer $model".trim()
+        return when {
+            m.isBlank() || m == model || base.isBlank() -> base.ifBlank { m.ifBlank { "未知机型" } }
+            else -> "$m（$model）"
+        }
+    }
+
+    /** 平台描述：芯片营销名 + 平台代号。 */
+    fun platformLabel(): String {
+        val code = listOf(board, hardware).firstOrNull { it.isNotBlank() && !socName.contains(it, true) }
+        return if (code != null) "$socName · $code" else socName
+    }
+
+    /** 常见 AT 串口候选：按芯片厂商命中概率排序。Apple 无 Android AT 通道。 */
+    fun atCandidates(): List<String> {
+        val vendorFirst = when (vendor) {
+            "mediatek" -> listOf("/dev/ccci_uart1", "/dev/ccci_uart2", "/dev/ttyC0", "/dev/ttyC1", "/dev/ttyMT0", "/dev/ttyMT1", "/dev/ttyMT2", "/dev/ttyHS0", "/dev/ttyHS1", "/dev/ttyGS0", "/dev/at_mdm0")
+            "exynos" -> listOf("/dev/umts_at", "/dev/ttyGS0", "/dev/ttyGS1", "/dev/ttyHS0", "/dev/at_mdm0", "/dev/smd7")
+            "kirin" -> listOf("/dev/ttyGS0", "/dev/ttyGS1", "/dev/ttyHS0", "/dev/ttyHS1", "/dev/ttyS1", "/dev/at_mdm0", "/dev/smd7")
+            "unisoc" -> listOf("/dev/ttyGS0", "/dev/ttyGS1", "/dev/ttyHS0", "/dev/ttyHS1", "/dev/ttyS1", "/dev/at_mdm0")
+            "qualcomm", "google" -> listOf("/dev/at_mdm0", "/dev/smd11", "/dev/smd7", "/dev/smd8", "/dev/ttyHS0", "/dev/ttyHS1", "/dev/ttyHS2", "/dev/ttyHS3", "/dev/ttyGS0", "/dev/radio_at")
+            "apple" -> emptyList()
+            else -> listOf("/dev/at_mdm0", "/dev/smd11", "/dev/smd7", "/dev/smd8", "/dev/ccci_uart1", "/dev/umts_at", "/dev/ttyHS0", "/dev/ttyGS0")
+        }
+        val common = listOf(
+            "/dev/at_mdm0", "/dev/smd11", "/dev/smd7", "/dev/smd8", "/dev/ttyHS0", "/dev/ttyHS1",
+            "/dev/ttyHS2", "/dev/ttyHS3", "/dev/ttyGS0", "/dev/ttyGS1", "/dev/ccci_uart1", "/dev/ttyC0",
+            "/dev/ttyMT0", "/dev/ttyMT1", "/dev/umts_at", "/dev/radio_at", "/dev/ttyS1",
+        )
+        return (vendorFirst + common).distinct()
+    }
 
     fun summary(): String = buildString {
         append("$manufacturer $model\n")
-        append("平台 ").append(board.ifBlank { "?" })
-        if (socModel.isNotBlank()) append(" / ").append(socModel)
-        append("\n基带 ").append(vendorLabel())
-        if (baseband.isNotBlank()) append(" · ").append(baseband)
-        append("\nAndroid ").append(release).append(" (API ").append(sdk).append(")")
+        append("芯片 ").append(socName)
+        if (board.isNotBlank()) append(" · 平台 ").append(board)
+        append("\n基带 ").append(basebandLabel())
+        if (basebandVersion.isNotBlank()) append(" · ").append(basebandVersion)
+        append("\nAndroid ").append(release).append("（API ").append(sdk).append("）")
     }
 }

@@ -32,10 +32,10 @@ android {
 
     defaultConfig {
         applicationId = "io.bandpilot.app"
-        minSdk = 34
+        minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.0"
+        versionCode = 8
+        versionName = "1.2.3"
     }
 
     signingConfigs {
@@ -106,6 +106,9 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Shizuku（ADB 调试授权）：本地打包 AAR，离线构建可用
+    implementation(files("libs/api-13.1.5.aar", "libs/provider-13.1.5.aar", "libs/aidl-13.1.5.aar", "libs/shared-13.1.5.aar"))
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")

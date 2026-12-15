@@ -138,4 +138,38 @@ class PlannerTest {
             }
         }
     }
+
+    @Test
+    fun lteOnlyDevice_switchesToLtePrimaryPlan() {
+        val p = engine.plan(tables, carrier("cmcc"), emptyList(), LockStrategy.BALANCED, nrSupported = false)
+        assertTrue("4G 终端也应有方案", p.hasTarget)
+        assertEquals("4G 终端不应把 NR 设为主频段", null, p.nrPrimary)
+        assertTrue("4G 终端锁定集合不应包含 NR", p.nrBands.isEmpty())
+        assertNotNull("4G 终端应锁 LTE 主频段", p.ltePrimary)
+        assertTrue("4G 方案应带适配说明", p.reason.contains("4G 终端"))
+    }
+
+    @Test
+    fun autoStrategy_picksBySignalCapabilityAndMeasured() {
+        val cmcc = carrier("cmcc")
+        fun cell(rat: String, band: Int, rsrp: Int) = CellSample(
+            rat = rat, band = band, arfcn = null, mhz = null, rsrp = rsrp,
+            rsrq = null, sinr = null, level = 4, pci = 1, registered = true,
+        )
+        val cap5g = RadioCapability(true, true, "test")
+        val cap4g = RadioCapability(false, false, "test")
+
+        assertEquals("n79 信号好应自动选峰值", LockStrategy.PEAK,
+            engine.autoStrategy(tables, cmcc, listOf(cell("NR", 79, -80)), emptyMap(), cap5g))
+        assertEquals("n41 信号正常应自动选均衡", LockStrategy.BALANCED,
+            engine.autoStrategy(tables, cmcc, listOf(cell("NR", 41, -93)), emptyMap(), cap5g))
+        assertEquals("NR 很弱应自动选覆盖", LockStrategy.COVERAGE,
+            engine.autoStrategy(tables, cmcc, listOf(cell("NR", 41, -108)), emptyMap(), cap5g))
+        assertEquals("4G 终端应自动选覆盖（LTE 低频优先）", LockStrategy.COVERAGE,
+            engine.autoStrategy(tables, cmcc, listOf(cell("LTE", 3, -90)), emptyMap(), cap4g))
+        assertEquals("实测命中最快频段且高速应自动选峰值", LockStrategy.PEAK,
+            engine.autoStrategy(tables, cmcc, listOf(cell("NR", 41, -90)), mapOf("NR:79" to 320.0), cap5g))
+        assertEquals("实测不够快时保持均衡", LockStrategy.BALANCED,
+            engine.autoStrategy(tables, cmcc, listOf(cell("NR", 41, -90)), mapOf("NR:79" to 120.0), cap5g))
+    }
 }

@@ -105,3 +105,50 @@ dd bs=1 count=1024 <&3
    换低频段（n28/n5/n8）通常更稳。
 4. 语音不通（VoLTE 掉） → 强制 NR only 会失去 CS 回落，改 27（NR+LTE+GSM+WCDMA）。
 5. 全部恢复 → 「恢复运营商默认」或 `AT+QNWPREFCFG="lte_band",0`。
+
+---
+
+## 1.2.0 通道矩阵更新（Android 10+ / Shizuku / 芯片厂商适配）
+
+### 特权执行顺序
+
+1. **root**：`su -c <cmd>`（`id` 返回 `uid=0` 即判定成功）。
+2. **Shizuku（ADB 调试授权）**：`Shizuku.pingBinder()` 与 `checkSelfPermission()` 通过后，通过反射调用 Shizuku API 13 的 `newProcess` 以 shell(uid 2000) 执行 `sh -c <cmd>`。
+3. 两者都不可用：`RootShell.run` 返回明确失败原因，所有后端 probe 均报告不可用，界面不会假装成功。
+
+### 芯片厂商 → 通道
+
+| 芯片/模组厂商 | AT 命令族 / 入口 | 回读校验 | 备注 |
+| --- | --- | --- | --- |
+| 高通（Qualcomm） | AT 串口优先 `at_mdm0`、`smd7/8/11`、`ttyHS*`；Diag/QMI 节点仅探测（`/dev/diag`、`/dev/qmi` 等） | 取决于模组命令族 | 主流手机通常不暴露 AT，退到制式控制 + RadioInfo；Diag/QMI 写频不在本 App 范围内 |
+| 联发科（MediaTek） | 串口优先 `ccci_uart1/2`、`ttyC0/1`、`ttyHS*`；工程模式 `BandSelect` / `BandMode` / `NetworkSetting`（`am start` 兜底） | — | 工程模式可手工勾选 LTE/NR 频段 |
+| 三星（Exynos） | `umts_at`、`ttyGS*` 等串口；隐藏网络设置 RAT Selection（`*#2263#`）/ ServiceMode | — | 部分运营商固件会限制 RAT Selection |
+| 海思（Kirin / Balong） | AT 串口优先 `ttyGS*`、`ttyHS*`、`ttyS1`、`at_mdm0`；`AT^SYSCFGEX` 仅支持 LTE 掩码 | 支持（`AT^SYSCFGEX?` 位图解析） | 请求 NR 锁定时明确拒绝并说明，不写入 |
+| 紫光展锐（Unisoc） | AT 串口优先 `ttyGS*`、`ttyHS*`、`ttyS1`；`AT+SPLBAND=1,…`(LTE) / `=2,…`(NR) | NR 支持（`AT+SPLBAND=3`） | 未收录频段的掩码拒绝写入；LTE 位图按公开文档 B1–B32 低段 / B33–B64 TDD / B65–B80 高段 |
+| Google Tensor | 同 Exynos 衍生基带：制式控制 + RadioInfo/工程菜单；若暴露 AT 串口则自动识别 | — | — |
+| Apple A 系列 | 无 Android 执行环境与公开基带锁定接口 | — | 仅进入芯片目录、基带对照与通道说明 |
+
+### Android 10 / 11 兼容
+
+- `CellInfo` 高版本字段（`CellIdentityNr.getBands()`、`tac`、`bandwidth`、`CSI-RS` 等）逐个 `SDK_INT` 判断 + `runCatching`，缺失时退回 ARFCN 反推与可读字段。
+- 毛玻璃 `RenderEffect` 仅 Android 12+ 启用；Android 10/11 使用半透明玻璃底色 + 高光 + 描边，布局与配色不变。
+- 通用制式控制：`cmd phone set-preferred-network-type` 不存在或失败时回退 `settings put global preferred_network_mode`，并回读 `preferred_network_mode` / `preferred_network_mode1` 判断是否生效。
+
+---
+
+## 1.2.3 探测与回退增强（回应“为什么只能 AT”）
+
+**AT 只是“频段级强锁”的可用入口之一，并非本 App 的偏好。** 频段选择由基带固件完成，AP 侧可用的下发路径由 OEM 与基带厂商决定；Android 公开 SDK 没有“锁定 LTE/NR 频段”的 API。各路径的实际情况：
+
+| 路径 | 粒度 | 前提 | 本 App 1.2.3 的处理 |
+| --- | --- | --- | --- |
+| AT 串口 | 具体频段 | root/Shizuku 可打开串口；固件支持 Quectel/华为/展锐等命令族 | 固定候选 + `/dev` 动态枚举（新增 MTK `ttyMT*`）；115200 优先，失败时对高概率串口尝试 921600/460800/230400/57600/9600；按 Quectel 实际支持的 `lte_band`/`nr5g_band`/`nsa_nr5g_band` 子命令读写并回读校验 |
+| 通用制式（cmd phone / settings） | 仅 RAT：NR only / NR+LTE / LTE only / 全制式 | root 或 Shizuku | `cmd phone set-preferred-network-type` 尝试双卡槽 0/1；失败回退写 `preferred_network_mode`、`mode1`、`mode2` 并回读任意一个一致值 |
+| 厂商工程模式 | 具体频段（手工勾选） | 厂商保留对应 Activity | 启动 MTK BandSelect/BandMode、三星 RAT Selection（*#2263#）、华为/荣耀项目菜单、展锐工程模式、RadioInfo 等；`startActivity` 被拒时走 root/Shizuku `am start` |
+| Diag/QMI/NV 写频 | 具体频段（厂商 NV） | 专用协议栈、QCN 备份与高风险操作 | 只探测节点，不在 App 内写入；需 QXDM/QPST 等专用工具 |
+
+**特权状态会变化，所以探测结果不能永久缓存**：`BackendRegistry` 以 `RootShell.privilegeLabel()` 为缓存键，Shizuku 授权成功后自动重新探测；「刷新诊断」也会调用 `invalidate()` 强制重新枚举串口、波特率与命令族。
+
+**关于“保证成功”**：对暴露 AT 或厂商频段菜单的机型，上述路径已尽量自动化并给出真实回读结果；对没有开放通道的零售机，Android 应用层只有制式级控制与工程模式手选。任何声称跨全部机型“一键强锁任意频段必定成功”的说法，都不符合基带权限模型。
+
+**排查顺序**：先看「锁频通道能力」卡片的失败明细（节点不存在 / 打不开 / 无 AT 回显 / 有回显但命令族未知）→ 看是否已授予 root 或 Shizuku 并在授权后点「刷新诊断」→ 看「厂商工程模式」是否有可用入口 → 用「通用制式」保住可用网络 → 最后才考虑专用工具。

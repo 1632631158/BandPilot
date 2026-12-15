@@ -20,6 +20,13 @@ class BandStore(ctx: Context) {
             sp.edit().putString("strategy", v.key).apply()
         }
 
+    /** true = 自动匹配最优策略；用户手动点选策略后变为 false（长按策略条可恢复自动）。 */
+    var autoMode: Boolean
+        get() = sp.getBoolean("auto_mode", true)
+        set(v) {
+            sp.edit().putBoolean("auto_mode", v).apply()
+        }
+
     var manualCarrierId: String?
         get() = sp.getString("manual_carrier", null)
         set(v) {

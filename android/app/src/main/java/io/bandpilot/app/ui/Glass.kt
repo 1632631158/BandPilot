@@ -620,6 +620,7 @@ class SegmentedControl(
     private val items: List<String>,
     initial: Int = 0,
     private val onSelect: (Int) -> Unit = {},
+    private val onLongPress: (() -> Unit)? = null,
 ) : View(ctx) {
 
     var selected: Int = initial.coerceIn(0, (items.size - 1).coerceAtLeast(0))
@@ -635,11 +636,25 @@ class SegmentedControl(
     private var animator: ValueAnimator? = null
     private val density = resources.displayMetrics.density
     private val scaled = resources.displayMetrics.scaledDensity
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var longPressed = false
+    private val longRunnable = Runnable {
+        if (onLongPress != null) {
+            longPressed = true
+            runCatching { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+            onLongPress.invoke()
+        }
+    }
 
     init {
         isClickable = true
         setWillNotDraw(false)
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ctx.dp(42))
+    }
+
+    override fun onDetachedFromWindow() {
+        handler.removeCallbacks(longRunnable)
+        super.onDetachedFromWindow()
     }
 
     private fun animateTo(target: Int) {
@@ -696,8 +711,17 @@ class SegmentedControl(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (items.isEmpty()) return false
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> return true
+            MotionEvent.ACTION_DOWN -> {
+                longPressed = false
+                if (onLongPress != null) {
+                    handler.removeCallbacks(longRunnable)
+                    handler.postDelayed(longRunnable, 480L)
+                }
+                return true
+            }
             MotionEvent.ACTION_UP -> {
+                handler.removeCallbacks(longRunnable)
+                if (longPressed) return true
                 val pad = 3.5f * density
                 val segW = (width - pad * 2) / items.size
                 val idx = ((event.x - pad) / segW).toInt().coerceIn(0, items.size - 1)
@@ -706,6 +730,10 @@ class SegmentedControl(
                     onSelect(idx)
                     performClick()
                 }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                handler.removeCallbacks(longRunnable)
                 return true
             }
         }

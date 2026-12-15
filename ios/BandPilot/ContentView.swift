@@ -3,20 +3,31 @@ import UIKit
 
 @MainActor
 struct ContentView: View {
-    @State private var model = AppModel()
+    @StateObject private var model = AppModel()
+    @State private var showLaunchPoster = true
 
     var body: some View {
-        TabView {
-            OverviewView(model: model)
-                .tabItem { Label("概览", systemImage: "antenna.radiowaves.left.and.right") }
-            RankView(model: model)
-                .tabItem { Label("频段", systemImage: "list.number") }
-            LabView(model: model)
-                .tabItem { Label("实测", systemImage: "speedometer") }
-            ToolsView(model: model)
-                .tabItem { Label("工具", systemImage: "wrench.and.screwdriver") }
+        ZStack {
+            TabView {
+                OverviewView(model: model)
+                    .tabItem { Label("概览", systemImage: "antenna.radiowaves.left.and.right") }
+                RankView(model: model)
+                    .tabItem { Label("频段", systemImage: "list.number") }
+                LabView(model: model)
+                    .tabItem { Label("实测", systemImage: "speedometer") }
+                ToolsView(model: model)
+                    .tabItem { Label("工具", systemImage: "wrench.and.screwdriver") }
+            }
+            .tint(Color(red: 0.04, green: 0.36, blue: 1.0))
+
+            if showLaunchPoster {
+                LaunchPosterOverlay {
+                    showLaunchPoster = false
+                }
+                .transition(.opacity)
+                .zIndex(10)
+            }
         }
-        .tint(Color(red: 0.04, green: 0.36, blue: 1.0))
     }
 }
 

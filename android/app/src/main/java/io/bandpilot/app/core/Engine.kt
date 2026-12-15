@@ -177,11 +177,13 @@ class Engine(private val ctx: Context) {
         cells: List<CellSample>,
         strategy: LockStrategy,
         measured: Map<String, Double> = emptyMap(),
+        nrSupported: Boolean? = null,
     ): LockPlan {
         val recs = recommend(t, carrier, cells, strategy, measured)
         val nr = recs.filter { it.rat == "NR" }
         val lte = recs.filter { it.rat == "LTE" }
-        val nrPrimary = nr.firstOrNull()
+        val lteOnlyPlan = nrSupported == false
+        val nrPrimary = if (lteOnlyPlan) null else nr.firstOrNull()
         val ltePrimary = lte.firstOrNull()
 
         val nrLock = ArrayList<Int>()
@@ -208,6 +210,9 @@ class Engine(private val ctx: Context) {
             )
         }
         val reason = when {
+            lteOnlyPlan && p.measuredMbps != null ->
+                String.format("4G 终端适配：LTE 主锁；本机实测 %.1f Mbps 驱动", p.measuredMbps)
+            lteOnlyPlan -> "4G 终端适配：LTE 主锁，按「${strategy.label}」先验（容量 ${p.baseScore} / 覆盖 ${p.cov}）"
             p.measuredMbps != null ->
                 String.format("本机实测 %.1f Mbps 驱动，实测权重高于静态先验", p.measuredMbps)
             generic -> "通用先验（未收录该运营商精确部署）"
@@ -230,17 +235,77 @@ class Engine(private val ctx: Context) {
         )
     }
 
+    /**
+     * 智能策略匹配：根据终端 5G 能力、当前驻留小区、信号强度与本机实测结果，
+     * 自动在 峰值 / 均衡 / 覆盖 中选出更优方案。
+     *  - 4G 终端 / 仅支持 LTE：直接走覆盖优先的 LTE 方案（LTE 主锁由 plan(nrSupported=false) 处理）
+     *  - 正在 n79 等峰值频段且信号好（≥ -88dBm）：峰值
+     *  - 在均衡频段（如 n41/n78）且信号尚可：均衡
+     *  - NR 很弱（< -102dBm）或只有很弱的 LTE：覆盖
+     *  - 实测最高速频段命中运营商峰值频段且 ≥180Mbps：峰值
+     */
+    fun autoStrategy(
+        t: BandTables,
+        carrier: Carrier?,
+        cells: List<CellSample>,
+        measured: Map<String, Double> = emptyMap(),
+        capability: RadioCapability? = null,
+    ): LockStrategy {
+        if (capability?.nrSupported == false) return LockStrategy.COVERAGE
+
+        if (measured.isNotEmpty()) {
+            val best = measured.entries.filter { it.value > 0.01 }.maxByOrNull { it.value }
+            if (best != null && best.value >= 180.0) {
+                val parts = best.key.split(':')
+                val rat = parts.getOrNull(0)
+                val band = parts.getOrNull(1)?.toIntOrNull()
+                val fastest = LockStrategy.parseHint(carrier?.fastest)
+                if (rat != null && band != null && fastest != null && fastest.first == rat && fastest.second == band) {
+                    return LockStrategy.PEAK
+                }
+            }
+        }
+
+        val nrCells = cells.filter { it.rat == "NR" && it.band != null }
+        val servingNr = nrCells.filter { it.registered }.maxByOrNull { it.rsrp ?: -999 }
+            ?: nrCells.maxByOrNull { it.rsrp ?: -999 }
+        val bestLte = cells.filter { it.rat == "LTE" }.maxByOrNull { it.rsrp ?: -999 }
+
+        if (servingNr != null) {
+            val rsrp = servingNr.rsrp
+            val fastestHint = LockStrategy.parseHint(carrier?.fastest)
+            val balancedHint = LockStrategy.parseHint(carrier?.balanced)
+            val isFastestBand = fastestHint != null && fastestHint.first == "NR" && servingNr.band == fastestHint.second
+            val isBalancedBand = balancedHint != null && balancedHint.first == "NR" && servingNr.band == balancedHint.second
+            if (rsrp != null) {
+                if (rsrp < -102) return LockStrategy.COVERAGE
+                if (rsrp >= -88 && isFastestBand && !isBalancedBand) return LockStrategy.PEAK
+                if (rsrp >= -97) return LockStrategy.BALANCED
+                // NR 较弱但 LTE 也不占优时，仍用均衡；只有 LTE 明显更强才偏向覆盖
+                if (bestLte?.rsrp != null && (bestLte.rsrp ?: -999) > rsrp + 8) return LockStrategy.COVERAGE
+                return LockStrategy.BALANCED
+            }
+            return if (isFastestBand) LockStrategy.PEAK else LockStrategy.BALANCED
+        }
+
+        // 当前没有 NR 小区：5G 终端可能只是当前位置无 NR 覆盖，选均衡避免锁死在窄频段
+        if (bestLte?.rsrp != null && (bestLte.rsrp ?: -999) < -102) return LockStrategy.COVERAGE
+        return LockStrategy.BALANCED
+    }
+
     // ---------------- 强锁执行 ----------------
 
     /**
-     * 强锁：写入 → 回读校验 → 等驻留 → 失败自动降级（只锁主频段）→ 仍失败则恢复自动选网，绝不让设备卡死在无服务。
-     * 通用制式后端（ModeBackend）只能锁 RAT，按策略映射到 NR only / NR+LTE / 全制式。
+     * 强锁：写入前读回 → 写入 → 回读校验（不一致自动重试并重新校验）→ 等驻留
+     * → 失败降级（只锁主频段）→ 仍失败或写入失败则恢复自动选网并回读确认，绝不让设备卡死在无服务。
+     * 通用制式后端（ModeBackend）只能锁 RAT，按策略映射到 NR only / NR+LTE / 全制式，并明确标注“仅制式级”。
      */
     suspend fun strongLock(
         t: BandTables,
         backend: BandBackend,
         plan: LockPlan,
         settleMs: Long = 8_000,
+        pollMs: Long = 1_000,
         onStep: (String) -> Unit = {},
     ): LockOutcome {
         val steps = ArrayList<String>()
@@ -255,12 +320,19 @@ class Engine(private val ctx: Context) {
 
         // ---- 通用制式通道：只能切制式，无法锁具体频段 ----
         if (backend is ModeBackend) {
+            step("通道类型：通用制式控制 · 仅制式级切换（锁不到具体频段）")
+            val before = runCatching { backend.readCurrent() }.getOrDefault("")
+            if (before.isNotBlank()) step("① 切换前读回：$before")
             val (mode, label) = modeForPlan(plan)
-            step("① 制式级锁定：$label")
+            step("② 制式级切换：$label")
             val op = runCatching { backend.setPreferred(mode, label) }
                 .getOrElse { OpResult(false, it.message ?: "异常") }
             step((if (op.ok) "✓ " else "× ") + op.detail.replace("\n", " | ").take(260))
-            step("提示：通用制式通道锁不到具体频段，频段级强锁需要 AT 通道或厂商工程模式")
+            if (!op.ok) {
+                step("× 制式切换未通过回读校验，尝试恢复自动制式…")
+                restoreAuto(backend) { step(it) }
+            }
+            step("说明：此通道只切制式，锁不到具体频段；频段级强锁需要 AT 通道或厂商工程模式")
             return LockOutcome(
                 ok = op.ok,
                 verified = op.ok,
@@ -269,30 +341,57 @@ class Engine(private val ctx: Context) {
                 backendTitle = backend.title,
                 steps = steps,
                 observedBand = null,
-                note = if (op.ok) "已切换制式：$label（未做频段级驻留验证）" else "制式切换失败",
+                note = if (op.ok) "已切换制式：$label（仅制式级，未做频段级驻留验证）" else "制式切换失败（已尝试恢复自动制式）",
             )
         }
 
         // ---- AT 通道：真正的频段级强锁 ----
-        step("① 写入频段锁定：${plan.targetLine()}")
+        step("通道类型：AT 串口 · 频段级强锁（锁到具体频段并回读校验）")
+        val before = runCatching { backend.readCurrent() }.getOrDefault("")
+        step("① 写入前读回：${before.ifBlank { "未读到当前频段设置（继续写入）" }}")
+        step("② 写入频段锁定：${plan.targetLine()}")
         var op = runCatching { backend.apply(plan.lteBands.toSet(), plan.nrBands.toSet()) }
             .getOrElse { OpResult(false, it.message ?: "异常") }
         step((if (op.ok) "✓ " else "× ") + op.detail.replace("\n", " | ").take(280))
         if (!op.ok) {
+            step("× 写入未成功，执行保护性恢复：恢复自动选网，避免残留半写入状态导致失联…")
+            val restored = restoreAuto(backend) { step(it) }
             return LockOutcome(
                 false, false, plan, backend.id, backend.title, steps, null,
-                "后端写入失败：${op.detail.replace("\n", " ").take(100)}",
+                "后端写入失败：${op.detail.replace("\n", " ").take(100)}；$restored",
             )
         }
 
-        val readback = runCatching { backend.verify(plan.lteBands.toSet(), plan.nrBands.toSet()) }.getOrNull()
-        if (readback != null) step(if (readback) "② 回读校验一致 ✓" else "② 回读校验不一致，重试写入…")
+        var readback = runCatching { backend.verify(plan.lteBands.toSet(), plan.nrBands.toSet()) }.getOrNull()
+        when (readback) {
+            true -> step("③ 回读校验一致 ✓（读回：${readbackText(backend)}）")
+            false -> step("③ 回读校验不一致，自动重试写入…")
+            null -> step("③ 该命令族不支持回读校验，由后续驻留观测兜底")
+        }
         if (readback == false) {
             op = runCatching { backend.apply(plan.lteBands.toSet(), plan.nrBands.toSet()) }.getOrElse { op }
-            step(if (op.ok) "✓ 重试写入回执 OK" else "× 重试写入失败")
+            if (!op.ok) {
+                step("× 重试写入失败，执行保护性恢复：恢复自动选网…")
+                val restored = restoreAuto(backend) { step(it) }
+                return LockOutcome(
+                    false, false, plan, backend.id, backend.title, steps, null,
+                    "回读不一致且重试写入失败；$restored",
+                )
+            }
+            val rb2 = runCatching { backend.verify(plan.lteBands.toSet(), plan.nrBands.toSet()) }.getOrNull()
+            readback = rb2
+            step(when (rb2) {
+                true -> "   重试写入成功，回读校验一致 ✓（读回：${readbackText(backend)}）"
+                false -> "   重试写入后回读仍不一致 ×（继续以驻留观测判断，失败将自动恢复）"
+                null -> "   重试写入成功，但通道不支持再次回读"
+            })
+        }
+        if (readback != false) {
+            val after = runCatching { backend.readCurrent() }.getOrDefault("")
+            if (after.isNotBlank()) step("   写入后读回：$after")
         }
 
-        val check = awaitCamping(t, plan.nrBands.toSet(), plan.lteBands.toSet(), settleMs) { step("③ $it") }
+        val check = awaitCamping(t, plan.nrBands.toSet(), plan.lteBands.toSet(), settleMs, pollMs) { step("④ $it") }
         var camped = check.camped
         var hitRat = check.rat
         var hitBand = check.band
@@ -300,9 +399,9 @@ class Engine(private val ctx: Context) {
 
         // 联合锁频集合没驻留 → 降级为只锁主频段再试一次
         if (!camped && check.sawAnyCell && plan.nrPrimary != null && plan.nrBands.size > 1) {
-            step("④ 锁定集合未驻留（当前：${check.seen}），降级为只锁主频段 n${plan.nrPrimary} 重试…")
+            step("⑤ 锁定集合未驻留（当前：${check.seen}），降级为只锁主频段 n${plan.nrPrimary} 重试…")
             runCatching { backend.apply(plan.lteBands.toSet(), setOf(plan.nrPrimary)) }
-            val c2 = awaitCamping(t, setOf(plan.nrPrimary), plan.lteBands.toSet(), (settleMs * 0.65).toLong()) {
+            val c2 = awaitCamping(t, setOf(plan.nrPrimary), plan.lteBands.toSet(), (settleMs * 0.65).toLong(), pollMs) {
                 step("   $it")
             }
             if (c2.camped) {
@@ -313,34 +412,69 @@ class Engine(private val ctx: Context) {
             }
         }
 
-        // 没有权限/定位导致读不到任何小区：只能以回读校验结果为准，不误判失败
-        if (!camped && !check.sawAnyCell && readback != false) {
-            camped = true
-            step("④ 未读到小区信息（权限/定位未开），以回读校验结果为准")
+        // 4G 终端：LTE 组合未驻留 → 降级为只锁 LTE 主频段
+        if (!camped && check.sawAnyCell && plan.nrPrimary == null && plan.lteBands.size > 1 && plan.ltePrimary != null) {
+            step("⑤ LTE 组合未驻留（当前：${check.seen}），降级为只锁 B${plan.ltePrimary} 重试…")
+            runCatching { backend.apply(setOf(plan.ltePrimary), emptySet()) }
+            val c3 = awaitCamping(t, emptySet(), setOf(plan.ltePrimary), (settleMs * 0.65).toLong(), pollMs) {
+                step("   $it")
+            }
+            if (c3.camped) {
+                camped = true
+                hitRat = c3.rat
+                hitBand = c3.band
+                hitSignal = c3.signal
+            }
+        }
+
+        // 读不到任何小区（无权限/定位未开）：只有回读校验明确通过才认成功，否则如实失败并恢复
+        if (!camped && !check.sawAnyCell) {
+            if (readback == true) {
+                camped = true
+                step("⑤ 未读到小区信息（权限/定位未开），以回读校验通过为准")
+            } else {
+                step("⑤ 未读到任何小区，且通道回读${if (readback == false) "不一致" else "不可用"}，无法确认驻留状态")
+            }
         }
 
         if (!camped) {
-            step("⑤ 未能在目标频段驻留，自动恢复自动选网，避免失联…")
-            runCatching { backend.clear() }
+            step("⑥ 未能在目标频段驻留，自动恢复自动选网，避免失联…")
+            val restored = restoreAuto(backend) { step(it) }
             return LockOutcome(
                 false, false, plan, backend.id, backend.title, steps, null,
-                "未驻留到目标频段，已自动恢复自动选网",
+                "未驻留到目标频段，$restored",
             )
         }
 
         val hitLabel = if (hitBand != null) {
             (if (hitRat == "NR") "n$hitBand" else "B$hitBand") + (hitSignal?.let { " · $it" } ?: "")
         } else null
-        val nrPrimarySet = plan.nrPrimary != null
-        val onLteOnly = nrPrimarySet && hitRat == "LTE"
-        val verified = readback != false
+        val onLteOnly = plan.nrPrimary != null && hitRat == "LTE"
+        val verified = readback == true
         val note = when {
-            hitLabel == null -> "已写入锁定，回读校验通过"
-            onLteOnly -> "NR 未驻留，当前停在 LTE 锚点 $hitLabel（连接保持可用）"
-            else -> "已驻留 $hitLabel（锁定集合内）"
+            hitLabel == null -> if (verified) "已写入锁定，回读校验通过" else "已写入锁定（未观测到小区）"
+            onLteOnly -> "NR 未驻留，当前停在 LTE 锚点 $hitLabel（连接保持可用）" + if (verified) " · 回读一致" else ""
+            else -> "已驻留 $hitLabel（锁定集合内）" + if (verified) " · 回读一致" else ""
         }
         step("✓ 强锁完成：$note")
         return LockOutcome(true, verified, plan, backend.id, backend.title, steps, hitLabel, note)
+    }
+
+    private fun readbackText(backend: BandBackend): String =
+        runCatching { backend.readCurrent() }.getOrDefault("").ifBlank { "未读取到明细" }
+
+    /** 恢复自动选网并回读校验；返回可写入日志/结论的文字。 */
+    private fun restoreAuto(backend: BandBackend, step: (String) -> Unit): String {
+        val r = runCatching { backend.clear() }.getOrElse { OpResult(false, it.message ?: "异常") }
+        val v = runCatching { backend.verifyRestored() }.getOrNull()
+        val msg = when {
+            !r.ok -> "恢复自动选网命令失败：${r.detail.lineSequence().lastOrNull().orEmpty().take(120)}"
+            v == true -> "已恢复自动选网（回读校验通过）"
+            v == false -> "已下发恢复命令，但回读仍显示存在频段限制，请手动在工程模式确认"
+            else -> "已恢复自动选网（该命令族不支持回读校验）"
+        }
+        step("   $msg")
+        return msg
     }
 
     private data class CampResult(
@@ -357,6 +491,7 @@ class Engine(private val ctx: Context) {
         nr: Set<Int>,
         lte: Set<Int>,
         settleMs: Long,
+        pollMs: Long = 1_000,
         log: (String) -> Unit,
     ): CampResult {
         log("写入成功，等待驻留 ${settleMs / 1000} 秒…")
@@ -383,7 +518,7 @@ class Engine(private val ctx: Context) {
                 }
                 lastSeen = cells.take(3).joinToString(" / ") { it.label }
             }
-            if (round < 2) delay(1_000)
+            if (round < 2 && pollMs > 0) delay(pollMs)
         }
         return CampResult(false, null, null, null, sawAny, lastSeen)
     }
@@ -466,6 +601,7 @@ class Engine(private val ctx: Context) {
             onEvent("(${idx + 1}/${candidates.size}) 锁定 ${t.bandName(rat, band)}…")
             val op = if (rat == "NR") backend.apply(emptySet(), setOf(band))
             else backend.apply(setOf(band), emptySet())
+            if (!op.ok) onEvent("× 写入失败：${op.detail.replace("\n", " ").take(180)}")
 
             onEvent("等待驻留 ${settleMs / 1000}s…")
             delay(settleMs)
@@ -502,7 +638,14 @@ class Engine(private val ctx: Context) {
         }
 
         onEvent("恢复自动选网…")
-        backend.clear()
+        val cl = runCatching { backend.clear() }.getOrElse { OpResult(false, it.message ?: "异常") }
+        val vr = runCatching { backend.verifyRestored() }.getOrNull()
+        onEvent(when {
+            !cl.ok -> "× 恢复自动选网命令失败：${cl.detail.replace("\n", " ").take(140)}"
+            vr == true -> "✓ 已恢复自动选网（回读校验通过）"
+            vr == false -> "× 已下发恢复命令但回读仍有限制，请手动确认"
+            else -> "已恢复自动选网（该命令族不支持回读校验）"
+        })
         return rows
     }
 
@@ -528,7 +671,11 @@ class Engine(private val ctx: Context) {
                 put("board", device.board)
                 put("baseband", device.baseband)
                 put("vendor", device.vendor)
+                put("soc", device.socName)
+                put("basebandVendor", device.basebandVendor)
+                put("platform", device.board)
                 put("android", device.release)
+                put("sdk", device.sdk)
             })
             put("rows", JSONArray().apply {
                 rows.forEach { r ->

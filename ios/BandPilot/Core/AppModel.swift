@@ -1,6 +1,6 @@
 import Foundation
+import Combine
 import CoreTelephony
-import Observation
 import UIKit
 
 /// iOS 侧能做到的"网络画像"：运营商、PLMN、当前无线制式。
@@ -12,24 +12,23 @@ import UIKit
 /// 因此 iOS 端的频段结论由"静态部署先验 + Field Test 读数解码 +
 /// 本机实测速率绑定"三者合成，这三条路径全部真实可用。
 @MainActor
-@Observable
-final class AppModel {
+final class AppModel: ObservableObject {
 
     // 运营商
-    var carrierName: String = "—"
-    var mcc: String = "—"
-    var mnc: String = "—"
-    var radioTech: String = "—"
-    var matched: Carrier?
+    @Published var carrierName: String = "—"
+    @Published var mcc: String = "—"
+    @Published var mnc: String = "—"
+    @Published var radioTech: String = "—"
+    @Published var matched: Carrier?
 
     // 设备
     let tables = BandTables.shared
 
     // 实测库
-    var measures: [Measure] = []
-    var lastSpeed: SpeedResult?
-    var running = false
-    var logLines: [String] = []
+    @Published var measures: [Measure] = []
+    @Published var lastSpeed: SpeedResult?
+    @Published var running = false
+    @Published var logLines: [String] = []
 
     private let netInfo = CTTelephonyNetworkInfo()
 

@@ -5,13 +5,13 @@ chcp 437 >nul
 rem ============================================================
 rem  BandPilot - diagnose "not enough space" and install over USB
 rem  Usage:  adb_install.bat  [path\to\app.apk]
-rem  Default apk: same folder as this script, BandPilot-1.1.0-glass-android14plus.apk
+rem  Default apk: same folder as this script, BandPilot-1.2.0-android10plus.apk
 rem ============================================================
 
 set "ADB=D:\buildenv\android-sdk\platform-tools\adb.exe"
 if not exist "%ADB%" set "ADB=adb"
 
-set "APK=%~dp0BandPilot-1.1.0-glass-android14plus.apk"
+set "APK=%~dp0BandPilot-1.2.0-android10plus.apk"
 if not "%~1"=="" set "APK=%~1"
 
 echo.

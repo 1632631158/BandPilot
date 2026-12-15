@@ -61,7 +61,7 @@ data class Carrier(
 /** 强锁策略：同一张卡在不同场景下「最好的频段」并不是同一个。 */
 enum class LockStrategy(val key: String, val label: String, val desc: String) {
     PEAK("peak", "峰值", "追求最高理论速率，优先大带宽高频段"),
-    BALANCED("balanced", "均衡", "容量与覆盖折中，日常最稳（推荐）"),
+    BALANCED("balanced", "均衡", "容量与覆盖折中，日常最稳"),
     COVERAGE("coverage", "覆盖", "优先信号穿透与稳定驻留，室内/郊区首选"),
     ;
 
@@ -168,6 +168,19 @@ data class CellSample(
     val sinr: Int?,
     val level: Int,
     val pci: Int?,
+    // ---- 下发基站（服务/邻区）扩展字段：Android 10+ CellInfo 能读到的都读出来 ----
+    val registered: Boolean = false,
+    val mcc: String? = null,
+    val mnc: String? = null,
+    val tac: Int? = null,           // LTE TAC / NR TAC / 3G LAC
+    val ci: Long? = null,           // LTE CI / NR NCI / 3G CID
+    val bandwidthKhz: Int? = null,  // LTE 信道带宽（kHz）
+    val csiRsrp: Int? = null,       // NR CSI-RS RSRP
+    val csiRsrq: Int? = null,
+    val csiSinr: Int? = null,
+    val cqi: Int? = null,           // LTE CQI
+    val timingAdvance: Int? = null, // LTE TA
+    val rssi: Int? = null,
     val ts: Long = System.currentTimeMillis(),
 ) {
     val label: String
@@ -178,6 +191,57 @@ data class CellSample(
         }
 
     fun shortBand(): String = if (rat == "NR") "n${band ?: "?"}" else "B${band ?: "?"}"
+
+    fun plmn(): String? {
+        val m = mcc?.takeIf { it.isNotBlank() } ?: return null
+        val n = mnc?.takeIf { it.isNotBlank() } ?: return null
+        return m + n
+    }
+
+    fun bandwidthMhz(): Int? = bandwidthKhz?.takeIf { it > 0 }?.let { (it + 500) / 1000 }
+
+    fun cellIdLabel(): String = when (rat) {
+        "NR" -> ci?.let { "NCI $it" } ?: "-"
+        "LTE" -> ci?.let { "CI $it" } ?: "-"
+        else -> ci?.let { "CID $it" } ?: "-"
+    }
+}
+
+/** 终端/芯片能力画像，用于自动匹配更优的强锁方案。 */
+data class RadioCapability(
+    val nrSupported: Boolean?,   // null = 无法判定
+    val nrSaLikely: Boolean?,
+    val source: String,
+    val rawFamily: Long? = null,
+)
+
+/** SIM 卡槽摘要。 */
+data class SimSlotInfo(
+    val slotIndex: Int,
+    val subscriptionId: Int?,
+    val carrierName: String?,
+    val displayName: String?,
+    val mccMnc: String?,
+    val countryIso: String?,
+    val isEmbedded: Boolean,
+)
+
+/** 下发基站/服务小区聚合信息（CellInfo + SIM + 可选 AT 直读）。 */
+data class ServingDetails(
+    val ts: Long = System.currentTimeMillis(),
+    val cells: List<CellSample> = emptyList(),
+    val serving: CellSample? = null,
+    val sims: List<SimSlotInfo> = emptyList(),
+    val networkOperatorName: String? = null,
+    val simOperatorName: String? = null,
+    val dataNetworkType: String = "?",
+    val voiceNetworkType: String = "?",
+    val dataState: String = "?",
+    val roaming: Boolean = false,
+    val atRawLines: List<String> = emptyList(),
+    val atSourceLabel: String? = null,
+) {
+    val neighbors: List<CellSample> get() = cells.filter { it !== serving && !it.registered }
 }
 
 data class SpeedResult(

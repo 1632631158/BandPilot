@@ -27,11 +27,14 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import io.bandpilot.app.core.Arfcn
+import io.bandpilot.app.core.AtBackend
 import io.bandpilot.app.core.BandBackend
 import io.bandpilot.app.core.BandStore
 import io.bandpilot.app.core.BandTables
 import io.bandpilot.app.core.BackendRegistry
 import io.bandpilot.app.core.Carrier
+import io.bandpilot.app.core.CarrierMatch
+import io.bandpilot.app.core.CarrierResolver
 import io.bandpilot.app.core.CellMonitor
 import io.bandpilot.app.core.CellSample
 import io.bandpilot.app.core.DeviceProfile
@@ -42,10 +45,14 @@ import io.bandpilot.app.core.LockRecord
 import io.bandpilot.app.core.LockStrategy
 import io.bandpilot.app.core.ModeBackend
 import io.bandpilot.app.core.ProbeResult
+import io.bandpilot.app.core.RadioCapability
 import io.bandpilot.app.core.RadioInfoLauncher
 import io.bandpilot.app.core.Recommendation
 import io.bandpilot.app.core.RootShell
+import io.bandpilot.app.core.ServingDetails
+import io.bandpilot.app.core.ShizukuBridge
 import io.bandpilot.app.core.SpeedTest
+import io.bandpilot.app.core.VendorChannels
 import io.bandpilot.app.core.VendorEngineerMode
 import io.bandpilot.app.core.measuredMap
 import io.bandpilot.app.ui.AuroraBackgroundView
@@ -53,10 +60,12 @@ import io.bandpilot.app.ui.BottomNav
 import io.bandpilot.app.ui.FlowRow
 import io.bandpilot.app.ui.GlassCard
 import io.bandpilot.app.ui.IconView
+import io.bandpilot.app.ui.LaunchPoster
 import io.bandpilot.app.ui.Palette
 import io.bandpilot.app.ui.ScoreRingView
 import io.bandpilot.app.ui.SegmentedControl
 import io.bandpilot.app.ui.Theme
+import rikka.shizuku.Shizuku
 import io.bandpilot.app.ui.chipView
 import io.bandpilot.app.ui.dp
 import io.bandpilot.app.ui.gd
@@ -93,6 +102,16 @@ class MainActivity : AppCompatActivity() {
     private var manualCarrierId: String? = null
     private var probes: Map<String, ProbeResult> = emptyMap()
     private var rootOk = false
+    private var shizukuOk = false
+    private var autoMode = true
+    private var carrierMatch: CarrierMatch? = null
+    private var capability: RadioCapability? = null
+    private var servingDetails: ServingDetails = ServingDetails()
+    private var diagNodes: List<String> = emptyList()
+    private var posterDialog: android.app.Dialog? = null
+    private var shizukuAsked = false
+    private var allowPoster = true
+    private var posterAttempted = false
     private var loadedOnce = false
     private var permOk = false
     private var permReason = "未检查"
@@ -120,7 +139,33 @@ class MainActivity : AppCompatActivity() {
     private var refreshIcon: IconView? = null
 
     private val permLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh() }
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            showPosterIfPending()
+            refresh()
+        }
+
+    private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        runOnUiThread { onPrivilegeMaybeChanged() }
+    }
+    private val shizukuBinderListener = Shizuku.OnBinderReceivedListener {
+        runOnUiThread {
+            RootShell.invalidate()
+            maybeRequestShizuku()
+            onPrivilegeMaybeChanged()
+        }
+    }
+
+    private data class RefreshData(
+        val root: Boolean,
+        val shizuku: Boolean,
+        val cells: List<CellSample>,
+        val probes: Map<String, ProbeResult>,
+        val perm: Pair<Boolean, String>,
+        val match: CarrierMatch,
+        val cap: RadioCapability,
+        val details: ServingDetails,
+        val diagNodes: List<String>,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -144,6 +189,7 @@ class MainActivity : AppCompatActivity() {
         registry = BackendRegistry(profile)
         store = BandStore(this)
         measured = store.loadMeasured()
+        autoMode = store.autoMode
         strategy = store.strategy
         manualCarrierId = store.manualCarrierId
         lastLock = store.loadLastLock()
@@ -152,8 +198,71 @@ class MainActivity : AppCompatActivity() {
             showFatal("界面构建失败（已记录日志）\n\n${e.javaClass.name}: ${e.message}")
             return
         }
-        appendLog("BandPilot 1.1.0 启动 · 数据集 ${tables.version}")
+        // 注册 Shizuku 监听：服务启动/授权完成后自动刷新通道能力
+        ShizukuBridge.addPermissionListener(shizukuPermListener)
+        ShizukuBridge.addBinderListener(shizukuBinderListener)
+
+        allowPoster = savedInstanceState == null
+        appendLog("BandPilot ${BuildConfig.VERSION_NAME} 启动 · 数据集 ${tables.version} · 芯片 ${profile.socName}（${profile.vendorLabel()}）")
         ensurePermsThenRefresh()
+    }
+
+    /**
+     * 启动首页海报弹窗：等权限弹窗处理完再展示，5 秒倒计时结束自动关闭，可点「跳过」或 X 立即关闭；
+     * 海报关闭后再请求 Shizuku 授权，避免多个弹窗重叠。
+     */
+    private fun showPosterIfPending() {
+        if (!allowPoster || posterAttempted || isFinishing) {
+            if (!allowPoster && ::tables.isInitialized) {
+                window.decorView.postDelayed({ maybeRequestShizuku() }, 800L)
+            }
+            return
+        }
+        posterAttempted = true
+        window.decorView.post {
+            if (isFinishing) return@post
+            val d = runCatching {
+                LaunchPoster.show(this) { window.decorView.postDelayed({ maybeRequestShizuku() }, 400L) }
+            }.getOrNull()
+            posterDialog = d
+            if (d == null) window.decorView.postDelayed({ maybeRequestShizuku() }, 400L)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::tables.isInitialized) {
+            runOnUiThread { if (RootShell.isShizuku() != shizukuOk && RootShell.isShizuku()) onPrivilegeMaybeChanged() }
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { ShizukuBridge.removePermissionListener(shizukuPermListener) }
+        runCatching { ShizukuBridge.removeBinderListener(shizukuBinderListener) }
+        runCatching { if (posterDialog?.isShowing == true) posterDialog?.dismiss() }
+        super.onDestroy()
+    }
+
+    /** 检测到 Shizuku 服务且未授权时，弹一次 Shizuku 授权请求。 */
+    private fun maybeRequestShizuku() {
+        if (RootShell.isRoot() || shizukuAsked) return
+        if (!ShizukuBridge.isInstalled(this) || !ShizukuBridge.isAlive() || ShizukuBridge.isGranted()) return
+        shizukuAsked = true
+        appendLog("检测到 Shizuku 服务，请求 ADB 调试授权…")
+        ShizukuBridge.requestPermission(4242)
+    }
+
+    /** Shizuku 授权状态变化：刷新特权缓存并重读通道/小区。 */
+    private fun onPrivilegeMaybeChanged() {
+        val granted = RootShell.isShizuku()
+        if (granted == shizukuOk && loadedOnce) {
+            updateHeader()
+            return
+        }
+        shizukuOk = granted
+        RootShell.invalidate()
+        if (granted) appendLog("Shizuku ADB 授权成功，已切换为 ADB shell 特权模式")
+        if (!busy) refresh() else updateHeader()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -355,13 +464,18 @@ class MainActivity : AppCompatActivity() {
         if (!loadedOnce) {
             rootChip.text = "检测中"
         } else {
-            rootChip.text = if (rootOk) "root ✓" else "未 root"
-            rootChip.setTextColor(if (rootOk) palette.good else palette.text2)
+            val priv = rootOk || shizukuOk
+            rootChip.text = when {
+                rootOk -> "root ✓"
+                shizukuOk -> "ADB ✓"
+                else -> "未授权"
+            }
+            rootChip.setTextColor(if (priv) palette.good else palette.text2)
             val bg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(100).toFloat()
-                setColor(if (rootOk) withAlpha(palette.good, if (palette.dark) 0.18f else 0.12f) else palette.chipBg)
-                setStroke(dp(1), if (rootOk) withAlpha(palette.good, 0.28f) else palette.chipStroke)
+                setColor(if (priv) withAlpha(palette.good, if (palette.dark) 0.18f else 0.12f) else palette.chipBg)
+                setStroke(dp(1), if (priv) withAlpha(palette.good, 0.28f) else palette.chipStroke)
             }
             rootChip.background = bg
         }
@@ -390,6 +504,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun canLockBands(): Boolean = probes["at"]?.available == true
+
+    /** 结合终端 5G 能力生成当前最优方案（4G 终端自动切 LTE 主锁）。 */
+    private fun currentPlan(): LockPlan =
+        engine.plan(tables, carrier, cells, strategy, measured, capability?.nrSupported)
+
+    private fun privilegeText(): String = when {
+        rootOk -> "root（su）已授权"
+        shizukuOk -> "Shizuku ADB 已授权"
+        else -> "未授权（root / Shizuku 均不可用）"
+    }
 
     private fun strategyColors(s: LockStrategy): IntArray = when (s) {
         LockStrategy.PEAK -> intArrayOf(palette.accent2, palette.accent3)
@@ -502,7 +626,7 @@ class MainActivity : AppCompatActivity() {
     // =======================================================================
 
     private fun renderOverview() {
-        val plan = engine.plan(tables, carrier, cells, strategy, measured)
+        val plan = currentPlan()
         attach(buildHero(plan))
 
         // 快览统计
@@ -657,12 +781,19 @@ class MainActivity : AppCompatActivity() {
         hero.add(tv("锁定策略", 12f, palette.text2, medium = true).apply {
             setPadding(dp(2), dp(14), 0, dp(7))
         })
-        val seg = SegmentedControl(this, palette, LockStrategy.entries.map { it.label }, strategy.ordinal) { idx ->
-            onStrategyChanged(idx)
-        }
+        val seg = SegmentedControl(
+            this, palette, LockStrategy.entries.map { it.label }, strategy.ordinal,
+            onSelect = { idx -> onStrategyChanged(idx) },
+            onLongPress = { restoreAutoStrategy() },
+        )
         seg.tag = "strategy_control"
         hero.add(seg)
-        hero.add(tv(strategy.desc, 11f, palette.text3).apply { setPadding(dp(4), dp(7), 0, 0) })
+        val stratDesc = if (autoMode) {
+            "智能匹配：${strategy.desc} · 长按恢复自动"
+        } else {
+            "${strategy.desc}（手动 · 长按恢复自动）"
+        }
+        hero.add(tv(stratDesc, 11f, palette.text3).apply { setPadding(dp(4), dp(7), 0, 0) })
 
         // --- 最优频段主展示 ---
         val bandRow = LinearLayout(this).apply {
@@ -779,10 +910,10 @@ class MainActivity : AppCompatActivity() {
             chanText = "正在探测锁频通道…"
             chanColor = palette.text3
         } else if (b == null) {
-            chanText = "未探测到可用锁频通道：无 root 或通道被基带占用（仍可观测 + 测速）"
+            chanText = "未探测到可用锁频通道：需要 root 或 Shizuku(ADB) 授权，或通道被基带占用（仍可观测 + 测速）"
             chanColor = palette.warn
         } else if (b.id == "at") {
-            chanText = "通道就绪：AT 串口频段级强锁 · 写入后回读校验并等待驻留，失败自动恢复选网"
+            chanText = "通道就绪：AT 串口（动态枚举 + 波特率兜底）· ${registry.atProfileLabel()} · 频段级强锁：写入前读回 → 写入 → 回读校验 → 驻留观测 → 失败自动恢复"
             chanColor = palette.text3
         } else {
             val modeLabel = when {
@@ -791,7 +922,7 @@ class MainActivity : AppCompatActivity() {
                 strategy == LockStrategy.BALANCED -> "NR + LTE"
                 else -> "全制式自动"
             }
-            chanText = "本机无 AT 通道：强锁将执行制式级「$modeLabel」，锁不到具体频段；频段级需工程模式"
+            chanText = "本机未发现可用 AT 通道：强锁自动降级为制式级「$modeLabel」，锁不到具体频段；频段级可点「厂商工程模式」手工勾选"
             chanColor = palette.warn
         }
         val chanRow = LinearLayout(this).apply {
@@ -956,6 +1087,11 @@ class MainActivity : AppCompatActivity() {
         }
         val l1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         l1.addView(tv("${c.rat} · ${if (c.band != null) c.shortBand() else "未知频段"}", 13.5f, palette.text, medium = true))
+        if (c.registered) {
+            l1.addView(chipView("服务中", palette.good, withAlpha(palette.good, if (palette.dark) 0.2f else 0.13f), null, 9.5f, bold = true, hPadDp = 5, vPadDp = 2).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) }
+            })
+        }
         if (c.bandInferred) {
             l1.addView(chipView("ARFCN 推算", palette.warn, withAlpha(palette.warn, 0.14f), null, 9.5f, hPadDp = 5, vPadDp = 2).apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) }
@@ -966,6 +1102,8 @@ class MainActivity : AppCompatActivity() {
             append("PCI ").append(c.pci?.toString() ?: "-")
             append(" · ARFCN ").append(c.arfcn?.toString() ?: "-")
             if (c.mhz != null) append(" · ").append("%.0fMHz".format(c.mhz))
+            c.tac?.let { append(" · TAC ").append(it) }
+            c.ci?.let { append(" · ").append(if (c.rat == "NR") "NCI " else "CI ").append(it) }
         }
         mid.addView(tv(meta, 10.8f, palette.text3).apply {
             setPadding(0, dp(3), 0, 0)
@@ -1072,7 +1210,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCellsPage() {
         val cellCard = card(bottomMargin = 12, padV = 10)
-        cellCard.add(cardHeader("当前小区", "系统缓存 allCellInfo · 不主动搜网 · 按信号强度排序"))
+        cellCard.add(cardHeader("当前小区", "系统缓存 allCellInfo · 不主动搜网 · 已注册服务小区优先"))
         if (cells.isEmpty()) {
             cellCard.add(tv(
                 if (loadedOnce) "未读到小区信息：${permReason}\n请授予「电话状态 + 精确位置」权限，并打开系统定位开关。"
@@ -1090,24 +1228,46 @@ class MainActivity : AppCompatActivity() {
         }
         attach(cellCard)
 
+        // 新增：下发基站信息（服务小区详情 / SIM / 邻区 / AT 直读）
+        attach(buildServingCard())
+
         // 设备与诊断
         val diag = card(bottomMargin = 12)
         diag.add(cardHeader("设备与诊断", "只读信息，不修改系统状态"))
-        diag.add(kvRow("机型", "${profile.manufacturer} ${profile.model}".trim().ifBlank { "未知" }))
-        diag.add(kvRow("平台", listOf(profile.board, profile.socModel).filter { it.isNotBlank() }.joinToString(" / ").ifBlank { "未知" }))
-        diag.add(kvRow("基带", profile.vendorLabel() + if (profile.baseband.isNotBlank()) " · ${profile.baseband}" else ""))
+        diag.add(kvRow("机型", profile.marketingModel().ifBlank { "未知" }))
+        diag.add(kvRow("芯片", "${profile.vendorLabel()} · ${profile.platformLabel()}"))
+        diag.add(kvRow("基带", profile.basebandLabel() + if (profile.basebandVersion.isNotBlank()) " · ${profile.basebandVersion}" else ""))
         diag.add(kvRow("系统", "Android ${profile.release}（API ${profile.sdk}）"))
-        val basis = if (!plmnLabel.isBlank() && plmnLabel != "-") "PLMN $plmnLabel" else "SPN ${monitor.simOperatorName() ?: "-"}"
-        diag.add(kvRow("运营商", "${carrier?.name ?: "未收录"} · $basis" + if (roaming) " · 漫游" else ""))
-        diag.add(kvRow("根权限", if (!loadedOnce) "检测中…" else if (rootOk) "已获得（su 可用）" else "未获得", if (rootOk) palette.good else palette.text))
+        val cm = carrierMatch
+        val cBasis = when {
+            cm != null && cm.carrier != null -> cm.fullBasis()
+            !plmnLabel.isBlank() && plmnLabel != "-" -> "PLMN $plmnLabel · SPN ${monitor.simOperatorName() ?: "-"}"
+            else -> "SPN ${monitor.simOperatorName() ?: "-"}"
+        }
+        diag.add(kvRow("运营商", "${carrier?.name ?: "未收录"} · $cBasis" + if (roaming) " · 漫游" else ""))
+        diag.add(kvRow("特权通道", if (!loadedOnce) "检测中…" else privilegeText(), if (rootOk || shizukuOk) palette.good else palette.warn))
         diag.add(kvRow("小区读取", if (permOk) "正常" else permReason, if (permOk) palette.good else palette.warn))
-        val availNames = probes.filterValues { it.available }.keys.mapNotNull { id -> registry.backends.firstOrNull { it.id == id }?.title }
+        val availNames = probes.filterValues { it.available }.keys.mapNotNull { id ->
+            when (id) {
+                "at" -> "AT（${registry.atProfileLabel()}）"
+                else -> registry.backends.firstOrNull { it.id == id }?.title
+            }
+        }
         diag.add(kvRow("锁频后端", if (!loadedOnce) "探测中…" else availNames.joinToString(" + ").ifBlank { "无（仅可观测 + 测速）" }))
+        val cap = capability
+        diag.add(kvRow(
+            "终端能力",
+            if (cap == null) "读取中…" else {
+                val nr = when (cap.nrSupported) { true -> "5G 支持"; false -> "4G 终端（仅 LTE）"; null -> "5G 能力未知" }
+                "$nr · ${cap.source}"
+            },
+            palette.text,
+        ))
         attach(diag)
 
         // 通道能力
         val beCard = card(bottomMargin = 4)
-        beCard.add(cardHeader("锁频通道能力", "频段级强锁需要 AT 通道；制式控制是所有 root 机的保底"))
+        beCard.add(cardHeader("锁频通道能力", "自动枚举 AT 串口（115200 + 备用波特率）→ 通用制式 → 厂商工程模式"))
         for (b in registry.backends) {
             val p = probes[b.id]
             val ok = p?.available == true
@@ -1122,7 +1282,8 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(10), 0, 0, 0)
             }
             val tRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            tRow.addView(tv(b.title, 13.5f, if (ok) palette.text else palette.text2, medium = true))
+            val title = if (b.id == "at" && ok) "${b.title} · ${registry.atProfileLabel()}" else b.title
+            tRow.addView(tv(title, 13.5f, if (ok) palette.text else palette.text2, medium = true))
             tRow.addView(chipView(if (ok) "可用" else "不可用", if (ok) palette.good else palette.text3,
                 withAlpha(if (ok) palette.good else palette.text3, if (palette.dark) 0.2f else 0.12f), null, 9.5f, bold = true, hPadDp = 6, vPadDp = 2).apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(7) }
@@ -1135,11 +1296,206 @@ class MainActivity : AppCompatActivity() {
             row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             beCard.add(row)
         }
-        beCard.add(tv("说明：频段锁定的入口由基带厂商决定。AT 通道可用时做频段级强锁 + 回读校验；只有制式控制时按策略切换 NR/LTE 模式，并在界面明确标注。", 11f, palette.text3).apply {
+
+        // 厂商工程模式入口（按芯片厂商 + 品牌排序）
+        val engEntries = runCatching { VendorEngineerMode.availableFor(this, profile.vendor, profile.brand, profile.manufacturer) }.getOrDefault(emptyList())
+        run {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+                setPadding(0, dp(8), 0, dp(2))
+            }
+            row.addView(IconView(this, if (engEntries.isNotEmpty()) IconView.Kind.CIRCLE_CHECK else IconView.Kind.CIRCLE_X, 18, if (engEntries.isNotEmpty()) palette.good else palette.text3), LinearLayout.LayoutParams(dp(18), dp(18)).apply { topMargin = dp(1) })
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+            val tRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            tRow.addView(tv("厂商工程模式（手工锁频）", 13.5f, if (engEntries.isNotEmpty()) palette.text else palette.text2, medium = true))
+            tRow.addView(chipView(if (engEntries.isNotEmpty()) "${engEntries.size} 个入口" else "未找到", if (engEntries.isNotEmpty()) palette.good else palette.text3,
+                withAlpha(if (engEntries.isNotEmpty()) palette.good else palette.text3, if (palette.dark) 0.2f else 0.12f), null, 9.5f, bold = true, hPadDp = 6, vPadDp = 2).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(7) }
+            })
+            col.addView(tRow)
+            val engDetail = if (engEntries.isNotEmpty()) {
+                engEntries.take(3).joinToString(" · ") { "${it.label}（${it.pkg}）" }
+            } else {
+                "未检测到可启动的厂商工程界面；可尝试拨号：" + (VendorEngineerMode.forDevice(profile).mapNotNull { it.dialCode }.distinct().take(3).joinToString("  ").ifBlank { "无" })
+            }
+            col.addView(tv(engDetail, 11.2f, palette.text2).apply {
+                setPadding(0, dp(4), 0, 0)
+                setLineSpacing(dp(2).toFloat(), 1f)
+            })
+            row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            beCard.add(row)
+        }
+
+        // 芯片厂商通道说明 + 已探测节点
+        beCard.add(tv("厂商通道（${profile.vendorLabel()}）", 12f, palette.text2, medium = true).apply { setPadding(0, dp(10), 0, 0) })
+        beCard.add(tv(VendorChannels.advice(profile.vendor), 11f, palette.text2).apply {
+            setPadding(0, dp(4), 0, 0)
+            setLineSpacing(dp(3).toFloat(), 1f)
+        })
+        if (diagNodes.isNotEmpty()) {
+            beCard.add(tv("已探测到节点：" + diagNodes.joinToString("  "), 10.5f, palette.text3).apply {
+                setPadding(0, dp(6), 0, 0)
+                setLineSpacing(dp(2).toFloat(), 1f)
+            })
+        }
+        beCard.add(tv("说明：频段锁定的入口由基带厂商决定。AT 通道可用时做频段级强锁（写入前读回 → 写入 → 回读校验 → 驻留确认；写入失败或未驻留自动恢复选网并回读确认）；AT 探测会动态枚举串口并尝试备用波特率，Shizuku 授权后自动重探。无 AT 时按策略切换 NR/LTE 制式（仅制式级），频段级可改用「厂商工程模式」手选，或按厂商通道说明使用专用工具。", 11f, palette.text3).apply {
             setPadding(0, dp(8), 0, 0)
             setLineSpacing(dp(3).toFloat(), 1f)
         })
         attach(beCard)
+    }
+
+    private fun carrierNameForMccMnc(mcc: String?, mnc: String?): String {
+        if (mcc.isNullOrBlank() || mnc.isNullOrBlank()) return "未知运营商"
+        return runCatching { tables.findByPlmn(mcc, mnc)?.name }.getOrNull() ?: "$mcc$mnc"
+    }
+
+    /** 下发基站信息卡：服务小区标识 / 频点带宽 / 信号质量 / SIM / 邻区 / AT 直读。 */
+    private fun buildServingCard(): GlassCard {
+        val d = servingDetails
+        val c = card(bottomMargin = 12, padV = 12)
+        val src = "数据源 CellInfo" + if (d.atRawLines.isNotEmpty()) " + AT 直读" else ""
+        c.add(cardHeader("下发基站信息", "服务小区 / SIM / 邻区摘要 · $src"))
+        val s = d.serving ?: d.cells.firstOrNull()
+        if (s == null) {
+            c.add(tv(
+                if (loadedOnce) "暂未读取到下发基站信息：${permReason}\n需要「电话状态 + 精确位置」权限并打开系统定位开关。"
+                else "读取中…",
+                12.5f, palette.text2,
+            ).apply {
+                setPadding(0, dp(10), 0, dp(4))
+                setLineSpacing(dp(3).toFloat(), 1f)
+            })
+        } else {
+            val ratColor = when (s.rat) {
+                "NR" -> palette.accent
+                "LTE" -> palette.accent2
+                else -> palette.text2
+            }
+            val hRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, dp(2))
+            }
+            val badge = TextView(this).apply {
+                text = if (s.band != null) s.shortBand() else s.rat.take(3)
+                textSize = 14f
+                setTextColor(ratColor)
+                typeface = typefaceMedium()
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                background = gd(intArrayOf(withAlpha(ratColor, if (palette.dark) 0.24f else 0.15f), withAlpha(ratColor, if (palette.dark) 0.16f else 0.09f)), 15)
+            }
+            hRow.addView(badge, LinearLayout.LayoutParams(dp(50), dp(44)))
+            val hCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11), 0, 0, 0)
+            }
+            hCol.addView(tv("${s.rat} ${if (s.band != null) s.shortBand() else "未知频段"} · 服务小区", 14.5f, palette.text, medium = true))
+            val sub = buildString {
+                append("PLMN ").append(s.plmn() ?: "-")
+                if (s.mcc != null && s.mnc != null) append("（").append(carrierNameForMccMnc(s.mcc, s.mnc)).append("）")
+                if (s.registered) append(" · 已注册")
+            }
+            hCol.addView(tv(sub, 11f, palette.text3).apply {
+                setPadding(0, dp(3), 0, 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            hRow.addView(hCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            c.add(hRow)
+
+            val identity = buildString {
+                append(s.cellIdLabel())
+                s.tac?.let { append(" · TAC/LAC ").append(it) }
+                append(" · PCI ").append(s.pci?.toString() ?: "-")
+            }
+            c.add(kvRow("基站标识", identity))
+
+            val radio = buildString {
+                s.band?.let { append(if (s.rat == "NR") "n$it" else "B$it").append(" · ") }
+                append("ARFCN ").append(s.arfcn?.toString() ?: "-")
+                s.mhz?.let { append(" · ").append("%.1fMHz".format(it)) }
+                s.bandwidthMhz()?.let { append(" · 带宽 ").append(it).append("MHz") }
+            }
+            c.add(kvRow("频点带宽", radio))
+
+            val sig = buildString {
+                append("RSRP ").append(s.rsrp?.let { "$it dBm" } ?: "-")
+                append(" · RSRQ ").append(s.rsrq?.let { "$it dB" } ?: "-")
+                append(" · SINR ").append(s.sinr?.let { "$it dB" } ?: "-")
+                s.rssi?.let { append(" · RSSI $it dBm") }
+                s.cqi?.let { append(" · CQI $it") }
+                s.timingAdvance?.let { append(" · TA $it") }
+            }
+            c.add(kvRow("信号质量", sig, signalColor(s.rsrp)))
+
+            if (s.csiRsrp != null || s.csiRsrq != null || s.csiSinr != null) {
+                val csi = buildString {
+                    append("CSI-RSRP ").append(s.csiRsrp?.let { "$it dBm" } ?: "-")
+                    append(" · CSI-RSRQ ").append(s.csiRsrq?.let { "$it dB" } ?: "-")
+                    append(" · CSI-SINR ").append(s.csiSinr?.let { "$it dB" } ?: "-")
+                }
+                c.add(kvRow("NR CSI-RS", csi))
+            }
+
+            val net = buildString {
+                append("数据 ").append(d.dataNetworkType).append(" · 语音 ").append(d.voiceNetworkType)
+                append(" · 数据连接 ").append(d.dataState)
+                if (d.roaming) append(" · 漫游中")
+                if (!d.networkOperatorName.isNullOrBlank()) append(" · ").append(d.networkOperatorName)
+            }
+            c.add(kvRow("网络状态", net))
+
+            val nbs = d.neighbors
+            if (nbs.isNotEmpty()) {
+                val txt = nbs.take(4).joinToString("；") { n ->
+                    val bandTxt = when {
+                        n.band == null -> "未知"
+                        n.rat == "NR" -> "n${n.band}"
+                        else -> "B${n.band}"
+                    }
+                    "$bandTxt PCI${n.pci ?: "-"} ${n.rsrp?.let { "$it dBm" } ?: "-"}"
+                }
+                c.add(kvRow("邻区 ${nbs.size} 个", txt))
+            }
+        }
+
+        if (d.sims.isNotEmpty()) {
+            val simTxt = d.sims.joinToString(" ｜ ") { sim ->
+                buildString {
+                    append("卡").append(sim.slotIndex + 1).append(' ')
+                    append(sim.carrierName?.takeIf { it.isNotBlank() } ?: sim.displayName?.takeIf { it.isNotBlank() } ?: "未知")
+                    sim.mccMnc?.let { append(' ').append(it) }
+                    if (sim.isEmbedded) append(" eSIM")
+                }
+            }
+            c.add(kvRow("SIM 卡槽", simTxt))
+        }
+
+        if (d.atRawLines.isNotEmpty()) {
+            c.add(tv("AT 直读（${d.atSourceLabel ?: "Quectel"}）", 11.5f, palette.text2, medium = true).apply {
+                setPadding(0, dp(10), 0, 0)
+            })
+            val raw = TextView(this).apply {
+                text = d.atRawLines.joinToString("\n")
+                textSize = 10f
+                typeface = typefaceMono()
+                setTextColor(palette.text2)
+                setLineSpacing(dp(2.5f).toFloat(), 1f)
+                setTextIsSelectable(true)
+                includeFontPadding = false
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = gd(intArrayOf(palette.logBg, palette.logBg), 12)
+                tag = "at_raw"
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(6)
+                }
+            }
+            c.add(raw)
+        }
+        return c
     }
 
     // =======================================================================
@@ -1239,7 +1595,7 @@ class MainActivity : AppCompatActivity() {
         attach(logCard)
 
         val footer = tv(
-            "BandPilot 1.1.0 · 玻璃质感版 · 数据集 ${tables.version}\n频段先验是参考基线，你这台机器测出来的数字才是结论",
+            "BandPilot 1.2.0 · 玻璃质感版 · Android 10+ · 数据集 ${tables.version}\n频段先验是参考基线，你这台机器测出来的数字才是结论",
             10.5f, palette.text3,
         ).apply {
             gravity = Gravity.CENTER
@@ -1334,6 +1690,7 @@ class MainActivity : AppCompatActivity() {
         val need = listOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.ACCESS_FINE_LOCATION)
             .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (need.isEmpty()) {
+            showPosterIfPending()
             refresh()
         } else {
             permLauncher.launch(need.toTypedArray())
@@ -1345,36 +1702,83 @@ class MainActivity : AppCompatActivity() {
         setBusy(true, "读取设备与网络状态…")
         lifecycleScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
+                val d: RefreshData = withContext(Dispatchers.IO) {
+                    RootShell.invalidate()
                     val root = RootShell.isRoot()
+                    val shizuku = RootShell.isShizuku()
                     val cellList = monitor.snapshot(tables)
-                    val plmn = monitor.plmn() ?: monitor.simPlmn()
-                    val auto = plmn?.let { (mcc, mnc) -> tables.findByPlmn(mcc, mnc) }
-                        ?: tables.findByName(monitor.simOperatorName() ?: monitor.operatorName())
+                    // 每次刷新诊断都重新探测：串口动态枚举、波特率兜底与 Shizuku 授权状态均即时生效。
+                    registry.invalidate()
                     val ps = runCatching { registry.probes }
                         .getOrElse { emptyMap<String, ProbeResult>() }
                     val perm = monitor.permissionState()
-                    Triple(root, cellList, listOf(auto, ps, perm))
+                    val match = CarrierResolver.resolve(
+                        t = tables,
+                        simPlmnRaw = monitor.simPlmn(),
+                        netPlmnRaw = monitor.plmn(),
+                        cellPlmnRaw = monitor.cellPlmn(cellList),
+                        simName = monitor.simOperatorName(),
+                        netName = monitor.operatorName(),
+                        spn = monitor.simOperatorName(),
+                        carrierIdName = monitor.carrierIdName(),
+                    )
+                    val cap = monitor.radioCapability(profile, cellList)
+                    val rawAt = runCatching { registry.atServingRaw() }.getOrDefault(emptyList())
+                    val details = ServingDetails(
+                        cells = cellList,
+                        serving = monitor.servingCell(cellList),
+                        sims = runCatching { monitor.simSlots() }.getOrDefault(emptyList()),
+                        networkOperatorName = monitor.operatorName(),
+                        simOperatorName = monitor.simOperatorName(),
+                        dataNetworkType = runCatching { monitor.networkType() }.getOrDefault("?"),
+                        voiceNetworkType = runCatching { monitor.voiceNetworkType() }.getOrDefault("?"),
+                        dataState = runCatching { monitor.dataState() }.getOrDefault("?"),
+                        roaming = runCatching { monitor.isRoaming() }.getOrDefault(false),
+                        atRawLines = rawAt,
+                        atSourceLabel = registry.atProfileLabel(),
+                    )
+                    RefreshData(
+                        root = root,
+                        shizuku = shizuku,
+                        cells = cellList,
+                        probes = ps,
+                        perm = perm,
+                        match = match,
+                        cap = cap,
+                        details = details,
+                        diagNodes = runCatching { VendorChannels.probeDiagNodes() }.getOrDefault(emptyList()),
+                    )
                 }
-                val (root, cellList, extra) = result
-                rootOk = root
-                cells = cellList
-                detectedCarrier = extra[0] as Carrier?
-                probes = extra[1] as Map<String, ProbeResult>
-                val perm = extra[2] as Pair<Boolean, String>
-                permOk = perm.first
-                permReason = perm.second
+                rootOk = d.root
+                shizukuOk = d.shizuku
+                cells = d.cells
+                probes = d.probes
+                permOk = d.perm.first
+                permReason = d.perm.second
+                carrierMatch = d.match
+                detectedCarrier = d.match.carrier
+                capability = d.cap
+                servingDetails = d.details
+                diagNodes = d.diagNodes
                 val manual = manualCarrierId?.let { id -> tables.carriers.firstOrNull { it.id == id } }
                 carrier = manual ?: detectedCarrier
-                netType = runCatching { monitor.networkType() }.getOrDefault("?")
-                roaming = runCatching { monitor.isRoaming() }.getOrDefault(false)
-                val p = runCatching { monitor.plmn() ?: monitor.simPlmn() }.getOrNull()
-                plmnLabel = if (p != null) "${p.first}${p.second}" else "-"
+                netType = d.details.dataNetworkType
+                roaming = d.details.roaming
+                plmnLabel = d.match.plmn ?: "-"
+                if (autoMode) {
+                    strategy = engine.autoStrategy(tables, carrier, cells, measured, capability)
+                } else {
+                    strategy = store.strategy
+                }
                 loadedOnce = true
                 setBusy(false)
                 render()
                 val manualTag = if (manualCarrierId != null) "（手动指定）" else ""
-                appendLog("刷新完成：${cellList.size} 个小区 · 运营商 ${carrier?.name ?: "未识别"}$manualTag · 策略 ${strategy.label}")
+                val modeTag = if (autoMode) "智能匹配" else "手动固定"
+                appendLog(
+                    "刷新完成：${cells.size} 个小区 · 芯片 ${profile.socName}（${profile.vendorLabel()}）· 特权 ${RootShell.privilegeLabel()}" +
+                        " · 运营商 ${carrier?.name ?: "未识别"}（${d.match.basis}$manualTag）· 策略 ${strategy.label}（$modeTag）"
+                )
             } catch (t: Throwable) {
                 // 刷新链路任何异常都不许把进程带走，留在日志里给人看
                 appendLog("刷新失败：${t.javaClass.simpleName}: ${t.message}")
@@ -1390,11 +1794,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun onStrategyChanged(idx: Int) {
         val s = LockStrategy.entries.getOrElse(idx) { LockStrategy.BALANCED }
-        if (s == strategy) return
+        val wasAuto = autoMode
+        autoMode = false
+        store.autoMode = false
+        if (s == strategy && !wasAuto) return
         strategy = s
         store.strategy = s
-        appendLog("锁定策略切换为「${s.label}」：${s.desc}")
+        appendLog("锁定策略手动固定为「${s.label}」：${s.desc}")
         render()
+    }
+
+    /** 长按策略条：恢复「自动匹配更优方案」。 */
+    private fun restoreAutoStrategy() {
+        autoMode = true
+        store.autoMode = true
+        val auto = engine.autoStrategy(tables, carrier, cells, measured, capability)
+        val changed = auto != strategy
+        strategy = auto
+        appendLog("已恢复智能策略匹配：${auto.label}（${auto.desc}）")
+        render()
+        if (changed) refresh()
     }
 
     private fun showCarrierDialog() {
@@ -1416,6 +1835,7 @@ class MainActivity : AppCompatActivity() {
                     appendLog("运营商手动指定：${c.name}（${c.country}）")
                 }
                 carrier = manualCarrierId?.let { id -> tables.carriers.firstOrNull { it.id == id } } ?: detectedCarrier
+                if (autoMode) strategy = engine.autoStrategy(tables, carrier, cells, measured, capability)
                 render()
             }
             .setNegativeButton("取消", null)
@@ -1427,7 +1847,7 @@ class MainActivity : AppCompatActivity() {
             appendLog("正在执行，请等待当前任务结束")
             return
         }
-        val base = engine.plan(tables, carrier, cells, strategy, measured)
+        val base = currentPlan()
         val backend = primaryBackend()
         val msg = buildString {
             append("主锁：").append(shortBand(r.rat, r.band))
@@ -1468,7 +1888,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun lockBest() {
-        val plan = engine.plan(tables, carrier, cells, strategy, measured)
+        val plan = currentPlan()
         if (!plan.hasTarget) {
             appendLog("无可锁定的候选频段")
             return
@@ -1477,7 +1897,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun lockSingleBand(r: Recommendation) {
-        val base = engine.plan(tables, carrier, cells, strategy, measured)
+        val base = currentPlan()
         val plan = if (r.rat == "NR") {
             base.copy(
                 nrPrimary = r.band, nrBands = listOf(r.band),
@@ -1497,8 +1917,17 @@ class MainActivity : AppCompatActivity() {
         executeLock(plan, "强锁 ${shortBand(r.rat, r.band)}")
     }
 
-    private fun executeLock(plan: LockPlan, label: String) {
+    private fun executeLock(planIn: LockPlan, label: String) {
         val b = backendOrWarn() ?: return
+        var plan = planIn
+        if (b is AtBackend && !b.supportsNrLock && plan.nrBands.isNotEmpty()) {
+            appendLog("AT 通道（${b.profileLabel}）不支持 5G NR 频段锁定，自动降级为 LTE 方案")
+            plan = engine.plan(tables, carrier, cells, strategy, measured, nrSupported = false)
+            if (!plan.hasTarget) {
+                appendLog("无可用的 LTE 锁定目标")
+                return
+            }
+        }
         setBusy(true, "强锁 ${shortBand(plan.primaryRat, plan.primaryBand)} 中…")
         appendLog("▶ $label：${plan.targetLine()}（策略 ${plan.strategy.label}，通道 ${b.title}）")
         lifecycleScope.launch {
@@ -1536,9 +1965,19 @@ class MainActivity : AppCompatActivity() {
         val b = backendOrWarn() ?: return
         setBusy(true, "恢复自动选网…")
         lifecycleScope.launch {
-            val op = withContext(Dispatchers.IO) { b.clear() }
-            appendLog((if (op.ok) "✓ " else "× ") + "恢复默认：" + op.detail.replace("\n", " | ").take(240))
-            if (op.ok) {
+            val (op, verifiedBack) = withContext(Dispatchers.IO) {
+                val r = b.clear()
+                val v = runCatching { b.verifyRestored() }.getOrNull()
+                r to v
+            }
+            val clean = op.ok && verifiedBack != false
+            val verifyMsg = when (verifiedBack) {
+                true -> "（回读校验通过）"
+                false -> "（已下发恢复命令，但回读仍显示存在频段限制，请手动确认）"
+                null -> "（该通道不支持回读校验）"
+            }
+            appendLog((if (clean) "✓ " else "× ") + "恢复默认：" + op.detail.replace("\n", " | ").take(240) + verifyMsg)
+            if (clean) {
                 lastLock = null
                 store.saveLastLock(null)
             }
@@ -1555,10 +1994,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val recs = engine.recommend(tables, carrier, cells, strategy, measured)
-        val plan = engine.plan(tables, carrier, cells, strategy, measured)
+        val plan = currentPlan()
+        val supportsNr = (b as? AtBackend)?.supportsNrLock != false
         val cands = LinkedHashSet<Pair<String, Int>>()
-        plan.nrBands.take(2).forEach { cands.add("NR" to it) }
-        recs.filter { it.rat == "NR" && it.band < 257 }.take(4).forEach { cands.add("NR" to it.band) }
+        if (supportsNr) {
+            plan.nrBands.take(2).forEach { cands.add("NR" to it) }
+            recs.filter { it.rat == "NR" && it.band < 257 }.take(4).forEach { cands.add("NR" to it.band) }
+        } else {
+            appendLog("当前 AT 命令族（${(b as AtBackend).profileLabel}）不支持 NR 锁频，仅扫描 LTE 频段")
+        }
         recs.filter { it.rat == "LTE" }.take(2).forEach { cands.add("LTE" to it.band) }
         val list = cands.toList()
         if (list.isEmpty()) {
@@ -1648,16 +2092,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openEngineerMode() {
-        val e = VendorEngineerMode.launch(this, profile.vendor)
+        val e = VendorEngineerMode.launchFor(this, profile.vendor, profile.brand, profile.manufacturer)
         if (e != null) {
             appendLog("已打开 ${e.label}（${e.pkg}）")
             appendLog("在该界面里可直接勾选/限制频段，保存后回到本 App 刷新即可看到效果")
             return
         }
-        val avail = VendorEngineerMode.available(this, profile.vendor)
-        appendLog("没有可直接启动的工程模式入口。")
+        val avail = VendorEngineerMode.availableFor(this, profile.vendor, profile.brand, profile.manufacturer)
+        appendLog("没有可直接启动的工程模式入口（${profile.vendorLabel()}）。")
         if (avail.isNotEmpty()) appendLog("本机存在但启动被拒：" + avail.joinToString { it.pkg })
-        val codes = VendorEngineerMode.forVendor(profile.vendor)
+        val codes = VendorEngineerMode.forDevice(profile)
             .mapNotNull { it.dialCode }.distinct().take(3)
         if (codes.isNotEmpty()) appendLog("请手工拨号尝试：" + codes.joinToString("   "))
     }

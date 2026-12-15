@@ -26,7 +26,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 
 /**
- * 启动首页海报弹窗：展示 assets/launch_poster.jpg。
+ * 启动首页海报弹窗：展示 assets/launch_poster.png。
  *
  * 交互与计时：
  *  - 初始显示 5 秒倒计时，按系统单调时钟 deadline 精确扣减，倒计时结束自动关闭并继续后续流程；
@@ -37,7 +37,7 @@ import android.widget.TextView
  */
 object LaunchPoster {
 
-    const val ASSET = "launch_poster.jpg"
+    const val ASSET = "launch_poster.png"
     const val MAX_DURATION_MS = 5000L
 
     fun show(ctx: Context, maxDurationMs: Long = MAX_DURATION_MS, onDismiss: (() -> Unit)? = null): Dialog? {

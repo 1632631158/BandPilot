@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// iOS 启动海报：与 Android 端一致的 5 秒倒计时、跳过/关闭与求助信息。
-/// 海报资源来自 Resources/launch_poster.jpg（含赞赏码与求助说明）。
+/// 海报资源来自 Resources/launch_poster.png（含原始赞赏码与求助说明，PNG 无损保留赞赏码像素）。
 @MainActor
 struct LaunchPosterOverlay: View {
     let onClose: () -> Void

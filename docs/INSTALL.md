@@ -11,6 +11,8 @@
 | --- | --- |
 | [`dist/BandPilot-1.2.3-android10plus.apk`](../dist/BandPilot-1.2.3-android10plus.apk) | 安装包，minSdk 29 / Android 10 及以上 |
 | [`dist/BandPilot-1.2.3-android10plus.apk.sha256`](../dist/BandPilot-1.2.3-android10plus.apk.sha256) | APK 校验和 |
+| [`dist/BandPilot-1.2.3-unsigned.ipa`](../dist/BandPilot-1.2.3-unsigned.ipa) | iOS 16+ 未签名 IPA（需自备证书重签） |
+| [`dist/BandPilot-1.2.3-unsigned.ipa.sha256`](../dist/BandPilot-1.2.3-unsigned.ipa.sha256) | IPA 校验和 |
 | [`dist/adb_install.bat`](../dist/adb_install.bat) | 插 USB 后双击：空间诊断 + root 兜底安装 |
 | [`ios/`](../ios/) | iOS 16+ 工程源码，在 Mac/CI 上构建未签名 IPA |
 | [`docs/RELEASE_NOTES-1.2.3.md`](RELEASE_NOTES-1.2.3.md) | 本次全部变更 |
@@ -31,7 +33,8 @@
 校验值应与 `.sha256` 一致：
 
 ```text
-afdbb515a694575ab2a241a4fd4c38a73a376874b344b602281067e3c0b77478
+APK  afdbb515a694575ab2a241a4fd4c38a73a376874b344b602281067e3c0b77478
+IPA  dac662e1e16d6cede25348898aa60b7f01a2f5577d85e4ee72a80c8632d39be2
 ```
 
 ## 首次启动
@@ -49,7 +52,7 @@ afdbb515a694575ab2a241a4fd4c38a73a376874b344b602281067e3c0b77478
 
 ## iOS 安装
 
-- 从 `ios/build_ipa.sh` 或 GitHub Actions 的 `bandpilot-ipa` 产物取得 `BandPilot-1.2.3-unsigned.ipa`。
+- 直接使用 [`dist/BandPilot-1.2.3-unsigned.ipa`](../dist/BandPilot-1.2.3-unsigned.ipa)，或从 `ios/build_ipa.sh` / GitHub Actions 的 `bandpilot-ipa` 产物取得同名文件（本包由 GH Actions macos-15 实际构建，bundle `io.bandpilot.app`，最低 iOS 16.0）。
 - 用 Sideloadly / ESign / AltStore 等以自己的 Apple 开发者证书重签后侧载。未签名 IPA 直接安装会失败。
 - iOS 工程最低版本 16.0；启动弹窗倒计时同样为 5 秒。
 

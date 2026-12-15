@@ -54,6 +54,9 @@
 | 安装包 APK | [`dist/BandPilot-1.2.3-android10plus.apk`](dist/BandPilot-1.2.3-android10plus.apk) |
 | APK SHA-256 | `afdbb515a694575ab2a241a4fd4c38a73a376874b344b602281067e3c0b77478` |
 | 校验和文件 | [`dist/BandPilot-1.2.3-android10plus.apk.sha256`](dist/BandPilot-1.2.3-android10plus.apk.sha256) |
+| iOS 未签名 IPA | [`dist/BandPilot-1.2.3-unsigned.ipa`](dist/BandPilot-1.2.3-unsigned.ipa) |
+| IPA SHA-256 | `dac662e1e16d6cede25348898aa60b7f01a2f5577d85e4ee72a80c8632d39be2` |
+| IPA 校验和文件 | [`dist/BandPilot-1.2.3-unsigned.ipa.sha256`](dist/BandPilot-1.2.3-unsigned.ipa.sha256) |
 | 安装说明 | [`docs/INSTALL.md`](docs/INSTALL.md) |
 | 更新说明 1.2.3 | [`docs/RELEASE_NOTES-1.2.3.md`](docs/RELEASE_NOTES-1.2.3.md) |
 | 更新说明 1.2.2 | [`docs/RELEASE_NOTES-1.2.2.md`](docs/RELEASE_NOTES-1.2.2.md) |
@@ -83,11 +86,11 @@
   <img src="docs/screenshots/overview_dark.png" width="31%" alt="概览（深色）">
 </p>
 <p align="center">
+  <img src="docs/screenshots/poster-1.2.3.png" width="31%" alt="1.2.3 求助赞赏弹窗（5 秒倒计时）">
   <img src="docs/screenshots/overview-1.2.0.png" width="31%" alt="1.2.0 概览（智能匹配 / ADB 授权）">
   <img src="docs/screenshots/cells-1.2.0.png" width="31%" alt="1.2.0 下发基站信息">
-  <img src="docs/screenshots/poster-1.2.0.png" width="24%" alt="启动海报弹窗">
 </p>
-<p align="center"><sub>1.2.0：智能匹配策略、Shizuku ADB 授权胶囊、新增「下发基站信息」卡、启动海报弹窗（≤3 秒 / 可点 X 关闭）。截图由 Robolectric 原生图形离屏渲染，图中数据为演示数据，不代表真机实测。</sub></p>
+<p align="center"><sub>1.2.3 启动弹窗：爷爷治疗求助海报（赞赏码周围含求助与善款用途说明）+ 5 秒倒计时 + 跳过；1.2.0 的智能匹配与下发基站卡片保留。截图由 Robolectric 原生图形离屏渲染，图中数据为演示数据，不代表真机实测。</sub></p>
 
 四页结构：
 

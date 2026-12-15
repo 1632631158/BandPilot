@@ -5,7 +5,9 @@ versionCode **8** / versionName **1.2.3** / minSdk **29（Android 10+）** / tar
 
 APK：[`dist/BandPilot-1.2.3-android10plus.apk`](../dist/BandPilot-1.2.3-android10plus.apk)
 SHA-256：`afdbb515a694575ab2a241a4fd4c38a73a376874b344b602281067e3c0b77478`
-iOS：`ios/` 已在 GitHub Actions 的 macOS runner 上构建未签名 IPA（`BandPilot-1.2.3-unsigned.ipa`），需自备签名后安装。
+iOS 未签名包：[`dist/BandPilot-1.2.3-unsigned.ipa`](../dist/BandPilot-1.2.3-unsigned.ipa)
+IPA SHA-256：`dac662e1e16d6cede25348898aa60b7f01a2f5577d85e4ee72a80c8632d39be2`
+该 IPA 已在 GitHub Actions 的 `macos-15` runner 上实际构建成功（run 49593520324），Mach-O 架构与 Info.plist 已核对：`io.bandpilot.app` / 1.2.3 (8) / MinimumOSVersion 16.0。未签名 IPA 需使用自己的 Apple 开发者证书重签后安装。
 
 ## 1. 启动弹窗重做（5 秒倒计时）
 
@@ -51,7 +53,7 @@ iOS：`ios/` 已在 GitHub Actions 的 macOS runner 上构建未签名 IPA（`Ba
 - 启动页新增同款 5 秒倒计时/跳过/关闭弹窗，使用同一张求助海报。
 - 部署目标从 iOS 18.0 下调至 **iOS 16.0**；`AppModel` 从 `@Observable` 改为 `ObservableObject`，以兼容 iOS 16 设备。
 - Xcode 工程版本 1.2.3（build 8）；SwiftUI 4 个标签页（概览/频段/实测/工具）与既有逻辑保留。
-- 构建：`ios/build_ipa.sh` 或 GitHub Actions `Build iOS IPA`（macos-15 + XcodeGen）产出未签名 `BandPilot-1.2.3-unsigned.ipa`。未签名包需使用自己的 Apple 开发者证书重签后安装（Sideloadly / ESign / AltStore 等）。
+- 构建：`ios/build_ipa.sh` 或 GitHub Actions `Build iOS IPA`（macos-15 + XcodeGen）产出未签名 `BandPilot-1.2.3-unsigned.ipa`。本次已由 CI 构建成功并下载归档到 `dist/`（SHA-256 `dac662e1e16d6cede25348898aa60b7f01a2f5577d85e4ee72a80c8632d39be2`）；包内含 `Payload/BandPilot.app/BandPilot` 可执行文件、`Info.plist`、`carrier_bands.json` 与 `launch_poster.jpg`。未签名包需使用自己的 Apple 开发者证书重签后安装（Sideloadly / ESign / AltStore 等）。
 - iOS 仍不提供基带锁频；这是 Apple 平台接口边界，与 Android 的 AT/制式差异无关。
 
 ## 5. 验证

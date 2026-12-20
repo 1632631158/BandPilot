@@ -33,12 +33,13 @@ interface BandBackend {
     fun servingRaw(): List<String> = emptyList()
 }
 
-/** AT 命令族：按串口回显自动识别，避免把 Quectel 命令发给华为/展锐模组。 */
+/** AT 命令族：按串口回显自动识别，避免把 Quectel 命令发给华为/展锐/MediaTek 模组。 */
 enum class AtProfile(val label: String) {
     QUECTEL_NEW("Quectel QNWPREFCFG"),
     QUECTEL_OLD("Quectel QCFG 老式"),
     HUAWEI("Huawei AT^SYSCFGEX"),
     UNISOC("Unisoc AT+SPLBAND"),
+    MEDIATEK("MediaTek AT+EPBSE/EPBSEH"),
 }
 
 /** 展锐 AT+SPLBAND 频段掩码换算（依据公开的 UNISOC AT Command 文档 / UDX710 实测记录）。 */
@@ -179,8 +180,8 @@ object AtProtocol {
 object AtPortDiscovery {
     private const val LS_CMD =
         "ls -1d /dev/at* /dev/smd* /dev/ttyHS* /dev/ttyGS* /dev/ttyC* /dev/ttyMT* /dev/ccci_uart* " +
-            "/dev/umts_at* /dev/radio_at* /dev/ttyS* /dev/ttyACM* /dev/ttyUSB* /dev/hsu* " +
-            "/dev/ttyWWAN* /dev/serial/by-path/* /dev/serial/by-id/* 2>/dev/null"
+            "/dev/umts_at* /dev/radio_at* /dev/radio/ptty* /dev/radio/atci* /dev/radio/at* /dev/ttyS* " +
+            "/dev/ttyACM* /dev/ttyUSB* /dev/hsu* /dev/ttyWWAN* /dev/serial/by-path/* /dev/serial/by-id/* 2>/dev/null"
 
     fun parse(output: String): List<String> = output.lineSequence()
         .map { it.trim() }
@@ -198,12 +199,15 @@ object AtPortDiscovery {
     /** 这些节点更可能不是 115200；波特率兜底只扫它们，控制探测耗时。 */
     fun isLikelyAtNode(path: String): Boolean = listOf(
         "/dev/at", "/dev/smd", "/dev/ttyHS", "/dev/ttyGS", "/dev/ttyC", "/dev/ttyMT", "/dev/ccci",
-        "/dev/umts_at", "/dev/radio_at", "/dev/ttyACM", "/dev/ttyUSB", "/dev/ttyWWAN", "/dev/serial/",
+        "/dev/umts_at", "/dev/radio_at", "/dev/radio/", "/dev/ttyACM", "/dev/ttyUSB", "/dev/ttyWWAN", "/dev/serial/",
     ).any { path.startsWith(it) } || path.contains("uart", true) || path.contains("hsu", true)
 }
 
 /** AT 探针的波特率顺序：首项 115200 为默认；其余仅在首轮无结果时用于高概率串口。 */
 private val BAUD_CANDIDATES = intArrayOf(115200, 921600, 460800, 230400, 57600, 9600)
+
+/** root 专用的 MediaTek ATCI 套接字：由 AtciBridge 通过 app_process 在 root 进程里连接。 */
+private const val RILD_ATCI = "@rild-atci"
 
 /**
  * AT 通道后端 —— 最通用的跨厂商频段锁定入口。
@@ -214,8 +218,10 @@ private val BAUD_CANDIDATES = intArrayOf(115200, 921600, 460800, 230400, 57600, 
  *  - Quectel 老式  AT+QCFG="band",0,<lte hex>,<lte hex>
  *  - 华为 Balong    AT^SYSCFGEX="03",3FFFFFFF,1,2,<lte mask>,,（仅 LTE 频段掩码）
  *  - 展锐 Unisoc    AT+SPLBAND=1,…（LTE）/ AT+SPLBAND=2,…（NR）（支持 NR 回读校验）
+ *  - MediaTek      AT+EPBSE / AT+EPBSEH（EngineerMode 同款，LTE+NR 位图，支持回读校验）
  *
- * 识别增强：除固定候选外动态枚举 /dev 串口；115200 无回显时对高概率串口尝试常用波特率；
+ * 识别增强：除固定候选外动态枚举 /dev 串口（含 /dev/radio/ptty*、/dev/radio/atci* 与 MTK ttyMT*）；
+ * 115200 无回显时对高概率串口尝试常用波特率；root 下额外尝试 MediaTek 的 rild-atci 套接字（经 root 桥）。
  * 每次 probe 都会清空旧状态，避免以过期的串口/命令族缓存去写当前设备。
  */
 class AtBackend(private val dev: DeviceProfile) : BandBackend {
@@ -230,11 +236,15 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
     private var qLte = false
     private var qNr = false
     private var qNsa = false
+    private var mtkLte = false
+    private var mtkNr = false
 
     val nodePath: String? get() = node
     val profileLabel: String get() = profile?.label ?: "未识别命令族"
     val supportsNrLock: Boolean get() =
-        (profile == AtProfile.QUECTEL_NEW && (qNr || qNsa)) || profile == AtProfile.UNISOC
+        (profile == AtProfile.QUECTEL_NEW && (qNr || qNsa)) ||
+            (profile == AtProfile.MEDIATEK && mtkNr) ||
+            profile == AtProfile.UNISOC
 
     /** 清空探测状态；特权变化 / 手动刷新诊断时调用，强制重新识别串口与命令族。 */
     fun reset() {
@@ -244,6 +254,8 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
         qLte = false
         qNr = false
         qNsa = false
+        mtkLte = false
+        mtkNr = false
     }
 
     private fun successText(cand: String, detected: AtProfile): String {
@@ -256,8 +268,14 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
             AtProfile.QUECTEL_OLD -> "（仅 LTE 位图，不支持回读校验）"
             AtProfile.HUAWEI -> "（仅 LTE 频段掩码，不支持 NR 锁频）"
             AtProfile.UNISOC -> "（LTE/NR 掩码，NR 支持回读校验）"
+            AtProfile.MEDIATEK -> when {
+                mtkLte && mtkNr -> "（LTE+NR，支持回读校验）"
+                mtkLte -> "（仅 LTE，支持回读校验）"
+                else -> "（仅 NR，支持回读校验）"
+            }
         }
-        return "$cand · ${baud} baud · AT 回显正常 · ${detected.label}$caps"
+        val route = if (cand == RILD_ATCI) "rild-atci 套接字（root 桥）" else "$cand · ${baud} baud"
+        return "$route · AT 回显正常 · ${detected.label}$caps"
     }
 
     override fun probe(): ProbeResult {
@@ -272,8 +290,9 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
         }
         val fixed = dev.atCandidates()
         val dynamic = AtPortDiscovery.discover().filterNot { it in fixed }
-        val all = (fixed + dynamic).take(48)
-        val existing = all.filter { RootShell.exists(it) }
+        val atci = if (canUseAtci()) listOf(RILD_ATCI) else emptyList()
+        val all = (fixed + dynamic + atci).take(49)
+        val existing = all.filter { it == RILD_ATCI || RootShell.exists(it) }
         if (existing.isEmpty()) {
             lastProbe = "未找到可用 AT 串口节点（按 ${dev.vendorLabel()} 排序 + 动态枚举共 ${all.size} 个路径，均不存在）"
             return ProbeResult(false, lastProbe)
@@ -284,6 +303,24 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
         // 第一轮：115200 是绝大多数蜂窝模组 AT 口的默认波特率，先快速扫一遍。
         for (cand in existing) {
             baud = 115200
+            if (cand == RILD_ATCI) {
+                // MediaTek rild-atci 套接字：通过 root 进程内的 app_process 桥接，不走 tty。
+                node = cand
+                val echo = send("AT", 1200)
+                if (!echo.contains("OK")) {
+                    notes += "rild-atci：root 桥无 AT 回显（套接字权限、槽位属性或 root 桥启动失败）"
+                    continue
+                }
+                sawEcho = true
+                val detected = detectProfile()
+                if (detected != null) {
+                    profile = detected
+                    lastProbe = successText(cand, detected)
+                    return ProbeResult(true, lastProbe)
+                }
+                notes += "rild-atci：AT 有回显，但未识别到已知锁频命令族"
+                continue
+            }
             // 先确认节点可被特权 shell 打开；打不开单独归因，不与“有回显但无命令族”混淆
             val open = RootShell.run("sh -c 'exec 3<>$cand 2>/dev/null && echo NODE_OPEN'", 3_000)
             if (!(open.out + open.err).contains("NODE_OPEN")) {
@@ -303,11 +340,11 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
                 lastProbe = successText(cand, detected)
                 return ProbeResult(true, lastProbe)
             }
-            notes += "$cand：AT 有回显，但未识别到已知锁频命令族（Quectel / 华为 / 展锐）"
+            notes += "$cand：AT 有回显，但未识别到已知锁频命令族（Quectel / 华为 / 展锐 / MediaTek）"
         }
 
         // 第二轮：对高概率串口尝试其它常用波特率；只在首轮没有找到任何已知命令族时执行。
-        val retryNodes = existing.filter { AtPortDiscovery.isLikelyAtNode(it) }.take(10)
+        val retryNodes = existing.filter { it != RILD_ATCI && AtPortDiscovery.isLikelyAtNode(it) }.take(10)
         for (cand in retryNodes) {
             for (rate in BAUD_CANDIDATES.drop(1)) {
                 baud = rate
@@ -329,7 +366,7 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
         reset()
         val dynamicNote = if (dynamic.isNotEmpty()) "，其中动态发现 ${dynamic.size} 个" else ""
         val head = if (sawEcho) {
-            "检测到 AT 回显，但未识别到已知锁频命令族（Quectel / 华为 / 展锐）；已拒绝盲写"
+            "检测到 AT 回显，但未识别到已知锁频命令族（Quectel / 华为 / 展锐 / MediaTek）；已拒绝盲写"
         } else {
             "找到 ${existing.size} 个候选串口节点$dynamicNote，但 115200 与备用波特率均无法完成 AT 通信"
         }
@@ -350,26 +387,73 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
         qLte = false
         qNr = false
         qNsa = false
-        val qLteResp = send("AT+QNWPREFCFG=\"lte_band\"?", 900)
+        mtkLte = false
+        mtkNr = false
+        // MediaTek 设备优先查 EPBSE/EPBSEH；rild-atci 套接字只可能是 MTK，直接尝试它。
+        if (node == RILD_ATCI) return detectMediatek()
+        if (dev.vendor == "mediatek") detectMediatek()?.let { return it }
+        val qLteResp = send("AT+QNWPREFCFG=\"lte_band\"?", 800)
         qLte = qLteResp.contains("QNWPREFCFG") && qLteResp.contains("lte_band")
-        val qNrResp = send("AT+QNWPREFCFG=\"nr5g_band\"?", 900)
+        val qNrResp = send("AT+QNWPREFCFG=\"nr5g_band\"?", 800)
         qNr = qNrResp.contains("QNWPREFCFG") && qNrResp.contains("nr5g_band") &&
             !qNrResp.contains("nsa_nr5g_band")
-        val qNsaResp = send("AT+QNWPREFCFG=\"nsa_nr5g_band\"?", 900)
+        val qNsaResp = send("AT+QNWPREFCFG=\"nsa_nr5g_band\"?", 800)
         qNsa = qNsaResp.contains("QNWPREFCFG") && qNsaResp.contains("nsa_nr5g_band")
         if (qLte || qNr || qNsa) return AtProfile.QUECTEL_NEW
-        val o = send("AT+QCFG=\"band\"", 900)
+        val o = send("AT+QCFG=\"band\"", 800)
         if (o.contains("+QCFG") || o.contains("\"band\"")) return AtProfile.QUECTEL_OLD
-        val sys = send("AT^SYSCFGEX?", 900)
+        val sys = send("AT^SYSCFGEX?", 800)
         if (sys.contains("SYSCFGEX", true) && !sys.contains("ERROR")) return AtProfile.HUAWEI
-        val spl = send("AT+SPLBAND=3", 900)
-        val spl2 = if (spl.contains("SPLBAND", true)) spl else send("AT+SPLBAND=0", 900)
+        val spl = send("AT+SPLBAND=3", 800)
+        val spl2 = if (spl.contains("SPLBAND", true)) spl else send("AT+SPLBAND=0", 800)
         if (spl2.contains("SPLBAND", true) && !spl2.contains("ERROR")) return AtProfile.UNISOC
-        return null
+        return detectMediatek()
+    }
+
+    /** MediaTek EngineerMode 命令族；同时核对支持的掩码，确保后续写入不是盲写。 */
+    private fun detectMediatek(): AtProfile? {
+        val curEpbse = MtkAt.parseEpbse(send("AT+EPBSE?", 800))
+        val curHex = MtkAt.parseEpbseh(send("AT+EPBSEH?", 800))
+        if (curEpbse == null && curHex == null) return null
+        val supEpbse = MtkAt.parseEpbse(send("AT+EPBSE=?", 800))
+        val supHex = MtkAt.parseEpbseh(send("AT+EPBSEH=?", 800))
+        if (supEpbse == null && supHex == null) return null
+        val cur = curEpbse ?: curHex?.let { MtkAt.epbseFromHex(it) } ?: return null
+        val sup = supEpbse ?: supHex?.let { MtkAt.epbseFromHex(it) } ?: return null
+        mtkLte = true
+        mtkNr = MtkAt.nrWords(supHex)?.isNotEmpty() == true || MtkAt.nrWords(curHex)?.isNotEmpty() == true
+        // 防止同一次 probe 中前序命令族留下的标志混入 MediaTek 流程
+        qLte = false
+        qNr = false
+        qNsa = false
+        return AtProfile.MEDIATEK
+    }
+
+    /** 仅 root 且检测到 MediaTek rild-atci 套接字时启用（套接字由 ATCI 守护进程按 1 号卡槽提供）。 */
+    private fun canUseAtci(): Boolean {
+        if (!RootShell.isRoot()) return false
+        if (dev.vendor != "mediatek" && dev.vendor != "unknown") return false
+        if (!RootShell.exists("/dev/socket/rild-atci")) return false
+        val sim = dev.prop("persist.vendor.service.atci.sim")
+        return sim.isEmpty() || sim == "0"
+    }
+
+    /** 通过 app_process 在 root 进程里运行 AtciBridge，连接 /dev/socket/rild-atci。 */
+    private fun sendAtci(cmd: String, waitMs: Int): String {
+        val apk = dev.apkPath
+        if (apk.isBlank()) return ""
+        val encoded = android.util.Base64.encodeToString(cmd.toByteArray(Charsets.ISO_8859_1), android.util.Base64.NO_WRAP)
+        val quoted = apk.replace("'", "'\\''")
+        val r = RootShell.run(
+            "CLASSPATH='$quoted' app_process /system/bin io.bandpilot.app.core.AtciBridge $encoded",
+            waitMs + 7_000L,
+        )
+        return r.out
     }
 
     private fun send(cmd: String, waitMs: Int): String {
         val n = node ?: return ""
+        if (n == RILD_ATCI) return sendAtci(cmd, waitMs)
         // 只使用双引号，避免与外层单引号冲突
         val script = buildString {
             append("exec 3<>").append(n).append("; ")
@@ -418,6 +502,7 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
                 setCmd("AT^SYSCFGEX=\"03\",3FFFFFFF,1,2,${Arfcn.maskHex(lte)},,", 1500, log)
             }
             AtProfile.UNISOC -> applyUnisoc(lte, nr, log)
+            AtProfile.MEDIATEK -> applyMediatek(lte, nr, log)
             null -> false
         }
         return if (ok) OpResult(true, log.toString().trim())
@@ -484,6 +569,107 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
         return allOk
     }
 
+    // ---------------- MediaTek AT+EPBSE / AT+EPBSEH ----------------
+
+    private data class MtkState(
+        val supported: MtkAt.Epbse?,
+        val current: MtkAt.Epbse?,
+        val supportedNrWords: LongArray?,
+        val currentNrWords: LongArray?,
+    ) {
+        val supportedLte: Set<Int>? get() = supported?.let { MtkMasks.fromWords(MtkAt.lteWords(it.words)) }
+        val currentLte: Set<Int>? get() = current?.let { MtkMasks.fromWords(MtkAt.lteWords(it.words)) }
+        val supportedNr: Set<Int>? get() = supportedNrWords?.let { MtkMasks.fromWords(it) }
+        val currentNr: Set<Int>? get() = currentNrWords?.let { MtkMasks.fromWords(it) }
+    }
+
+    /** 一次性读回支持的与当前的 LTE/NR 掩码；+EPBSE 不回应时自动从 +EPBSEH 还原。 */
+    private fun readMtkState(): MtkState {
+        val supportedHex = MtkAt.parseEpbseh(send("AT+EPBSEH=?", 800))
+        val currentHex = MtkAt.parseEpbseh(send("AT+EPBSEH?", 800))
+        val supported = MtkAt.parseEpbse(send("AT+EPBSE=?", 800)) ?: supportedHex?.let { MtkAt.epbseFromHex(it) }
+        val current = MtkAt.parseEpbse(send("AT+EPBSE?", 800)) ?: currentHex?.let { MtkAt.epbseFromHex(it) }
+        return MtkState(supported, current, MtkAt.nrWords(supportedHex), MtkAt.nrWords(currentHex))
+    }
+
+    private fun applyMediatek(lte: Set<Int>, nr: Set<Int>, log: StringBuilder): Boolean {
+        val state = readMtkState()
+        return writeMediatek(state, lte, nr, log)
+    }
+
+    private fun clearMediatek(log: StringBuilder): Boolean {
+        val state = readMtkState()
+        val lte = state.supportedLte
+        if (lte == null || lte.isEmpty()) {
+            log.append("× MediaTek 未能读到固件支持频段，拒绝恢复写入\n")
+            return false
+        }
+        return writeMediatek(state, lte, state.supportedNr ?: emptySet(), log)
+    }
+
+    /**
+     * 写入 MediaTek 频段：LTE 用 AT+EPBSE（或固件只支持 +EPBSEH 时并入 +EPBSEH），
+     * NR 用 AT+EPBSEH。目标频段须在固件支持范围内；只改请求的制式，其他保留当前值。
+     */
+    private fun writeMediatek(state: MtkState, lte: Set<Int>, nr: Set<Int>, log: StringBuilder): Boolean {
+        val supported = state.supported
+        val current = state.current
+        val supportedLte = state.supportedLte
+        if (supported == null || current == null || supportedLte == null) {
+            log.append("× MediaTek 频段回读失败（+EPBSE/+EPBSEH），已拒绝盲写\n")
+            return false
+        }
+        if (lte.isNotEmpty() && !supportedLte.containsAll(lte)) {
+            log.append("× LTE 目标频段 ${lte.sorted()} 超出固件支持集合 ${supportedLte.sorted()}，已拒绝写入\n")
+            return false
+        }
+        val supportedNrWords = state.supportedNrWords
+        if (nr.isNotEmpty()) {
+            if (supportedNrWords == null) {
+                log.append("× 该固件不提供 AT+EPBSEH 的 NR 频段字段，已拒绝写入 NR\n")
+                return false
+            }
+            val supportedNr = MtkMasks.fromWords(supportedNrWords)
+            if (!supportedNr.containsAll(nr)) {
+                log.append("× NR 目标频段 ${nr.sorted()} 超出固件支持集合 ${supportedNr.sorted()}，已拒绝写入\n")
+                return false
+            }
+        }
+        val targetNr: LongArray? = when {
+            nr.isNotEmpty() -> MtkMasks.toWords(nr, supportedNrWords!!.size)
+            supportedNrWords != null -> {
+                val keep = LongArray(supportedNrWords.size)
+                val curNr = state.currentNrWords
+                if (curNr != null) curNr.copyInto(keep, endIndex = minOf(curNr.size, keep.size))
+                keep
+            }
+            else -> null
+        }
+        val words = current.words.copyOf()
+        if (lte.isNotEmpty()) {
+            val target = MtkMasks.toWords(lte, MtkMasks.LTE_WORD_COUNT)
+            if (target == null) {
+                log.append("× LTE 目标频段 ${lte.sorted()} 无法编码为 MediaTek 掩码\n")
+                return false
+            }
+            target.copyInto(words, destinationOffset = MtkMasks.LTE_FIRST_WORD)
+        }
+        val epbsehOnly = supported.fromHex || current.fromHex
+        var allOk = true
+        if (!epbsehOnly && lte.isNotEmpty()) {
+            if (!setCmd(MtkAt.epbseCommand(words, supported.hasExtendedLte), 1400, log)) allOk = false
+        }
+        if (nr.isNotEmpty() || epbsehOnly) {
+            if (targetNr == null) {
+                log.append("× 缺少可写入的 NR 掩码，未发送 AT+EPBSEH\n")
+                allOk = false
+            } else if (!setCmd(MtkAt.epbsehCommand(words, targetNr), 1400, log)) {
+                allOk = false
+            }
+        }
+        return allOk
+    }
+
     override fun clear(): OpResult {
         if (node == null || profile == null) return OpResult(false, "AT 通道未初始化")
         val log = StringBuilder()
@@ -506,6 +692,7 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
                 val nr = setCmd("AT+SPLBAND=2,0,0,0,0", 1500, log)
                 ok = lte || nr
             }
+            AtProfile.MEDIATEK -> if (clearMediatek(log)) ok = true
             null -> {}
         }
         return OpResult(ok, log.toString().trim())
@@ -554,6 +741,23 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
                     }
                 }
             }
+            AtProfile.MEDIATEK -> {
+                val state = readMtkState()
+                if (lte.isNotEmpty()) {
+                    val got = state.currentLte
+                    if (got != null) {
+                        checked++
+                        if (got != lte) all = false
+                    }
+                }
+                if (nr.isNotEmpty()) {
+                    val got = state.currentNr
+                    if (got != null) {
+                        checked++
+                        if (got != nr) all = false
+                    }
+                }
+            }
             AtProfile.QUECTEL_OLD -> return null
             null -> return null
         }
@@ -586,6 +790,10 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
                 val all = fdd + tdd
                 if (all.isEmpty()) "NR 自动(全频段)" else "NR " + all.sorted().joinToString("/") { "n$it" }
             }
+            AtProfile.MEDIATEK -> {
+                val state = readMtkState()
+                AtProtocol.describeState(state.currentLte, state.currentNr)
+            }
             null -> ""
         }
     }
@@ -609,6 +817,24 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
                 val g = AtProtocol.parseSplband(send("AT+SPLBAND=3", 1200)) ?: return null
                 g.first == 0 && g.second == 0
             }
+            AtProfile.MEDIATEK -> {
+                val state = readMtkState()
+                var checked = 0
+                var same = true
+                val supLte = state.supportedLte
+                val curLte = state.currentLte
+                if (supLte != null && curLte != null) {
+                    checked++
+                    if (curLte != supLte) same = false
+                }
+                val supNr = state.supportedNr
+                val curNr = state.currentNr
+                if (supNr != null && curNr != null) {
+                    checked++
+                    if (curNr != supNr) same = false
+                }
+                if (checked == 0) null else same
+            }
             AtProfile.QUECTEL_OLD -> null
             null -> null
         }
@@ -629,6 +855,11 @@ class AtBackend(private val dev: DeviceProfile) : BandBackend {
             }
             AtProfile.UNISOC -> {
                 out += AtProtocol.cleanAtLines(send("AT+SPLBAND=3", 1100)).filter { it.contains("SPLBAND", true) }.take(2)
+                out += AtProtocol.cleanAtLines(send("AT+CGREG?", 900)).filter { it.startsWith("+CGREG") }.take(2)
+            }
+            AtProfile.MEDIATEK -> {
+                out += AtProtocol.cleanAtLines(send("AT+EPBSE?", 900)).filter { it.startsWith("+EPBSE:") }.take(2)
+                out += AtProtocol.cleanAtLines(send("AT+EPBSEH?", 900)).filter { it.startsWith("+EPBSEH:") }.take(2)
                 out += AtProtocol.cleanAtLines(send("AT+CGREG?", 900)).filter { it.startsWith("+CGREG") }.take(2)
             }
             null -> {}

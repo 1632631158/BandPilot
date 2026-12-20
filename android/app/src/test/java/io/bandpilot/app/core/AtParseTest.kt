@@ -111,8 +111,53 @@ class AtParseTest {
         assertEquals(true, AtPortDiscovery.isLikelyAtNode("/dev/ttyHS1"))
         assertEquals(true, AtPortDiscovery.isLikelyAtNode("/dev/ccci_uart1"))
         assertEquals(true, AtPortDiscovery.isLikelyAtNode("/dev/serial/by-path/pci-0000:00:14.0-usb-0:1:1.0-port0"))
+        assertEquals(true, AtPortDiscovery.isLikelyAtNode("/dev/radio/pttycmd1"))
+        assertEquals(true, AtPortDiscovery.isLikelyAtNode("/dev/radio/atci1"))
         assertEquals(false, AtPortDiscovery.isLikelyAtNode("/dev/ttyS0"))
         assertEquals(false, AtPortDiscovery.isLikelyAtNode("/dev/null"))
+    }
+
+    @Test
+    fun mtkMasks_packAndUnpackLteNrWordArrays() {
+        val lte = MtkMasks.toWords(setOf(1, 3, 41, 78), MtkMasks.LTE_WORD_COUNT)!!
+        assertEquals(5L, lte[0])                          // B1 + B3
+        assertEquals(256L, lte[1])                        // B41
+        assertEquals(8192L, lte[2])                       // B78
+        assertEquals(setOf(1, 3, 41, 78), MtkMasks.fromWords(lte))
+        // B256 超出 8 个 word（B1..B256）范围时拒绝
+        assertEquals(null, MtkMasks.toWords(setOf(257), MtkMasks.LTE_WORD_COUNT))
+    }
+
+    @Test
+    fun mtkAt_parsesEpbseAndBuildsCommands() {
+        val resp = "+EPBSE: 0,0,5,256,0,0,0,0,0,0\r\n\r\nOK\r\n"
+        val e = MtkAt.parseEpbse(resp)!!
+        assertEquals(10, e.fieldCount)
+        assertEquals(setOf(1, 3, 41), MtkMasks.fromWords(MtkAt.lteWords(e.words)))
+        assertEquals("AT+EPBSE=0,0,5,256,0,0,0,0,0,0", MtkAt.epbseCommand(e.words, extendedLte = true))
+        assertEquals("AT+EPBSE=0,0,5,256", MtkAt.epbseCommand(e.words, extendedLte = false))
+        assertEquals(null, MtkAt.parseEpbse("+EPBSE: 0,0,5"))
+        assertEquals(null, MtkAt.parseEpbse("ERROR"))
+    }
+
+    @Test
+    fun mtkAt_parsesEpbsehAndBuildsCombinedCommand() {
+        // GSM=1, UMTS=0, LTE 3 个 word（B1+B3、B41、0）、NR 3 个 word（n41、n78）
+        val resp = "+EPBSEH: \"00000001\",\"00000000\",\"000000050000010000000000\",\"000000000000010000002000\"\r\nOK\r\n"
+        val hex = MtkAt.parseEpbseh(resp)!!
+        assertEquals(4, hex.size)
+        assertEquals(3, hex[2].size)
+        assertEquals(setOf(1, 3, 41), MtkMasks.fromWords(hex[2]))
+        assertEquals(setOf(41, 78), MtkMasks.fromWords(MtkAt.nrWords(hex)!!))
+        val epbse = MtkAt.epbseFromHex(hex)!!
+        assertEquals(true, epbse.fromHex)
+        assertEquals(setOf(1, 3, 41), MtkMasks.fromWords(MtkAt.lteWords(epbse.words)))
+        val cmd = MtkAt.epbsehCommand(epbse.words, MtkAt.nrWords(hex)!!)
+        assertEquals(
+            "AT+EPBSEH=\"00000001\",\"00000000\",\"000000050000010000000000\",\"000000000000010000002000\"",
+            cmd,
+        )
+        assertEquals(null, MtkAt.parseEpbseh("+EPBSEH: \"zz\",\"0\",\"0\",\"0\""))
     }
 
     @Test

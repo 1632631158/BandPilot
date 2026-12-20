@@ -1,4 +1,4 @@
-import java.util.Properties
+﻿import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -34,8 +34,8 @@ android {
         applicationId = "io.bandpilot.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.2.4"
+        versionCode = 12
+        versionName = "1.3.2"
     }
 
     signingConfigs {
@@ -114,3 +114,5 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.test:core:1.6.1")
 }
+
+

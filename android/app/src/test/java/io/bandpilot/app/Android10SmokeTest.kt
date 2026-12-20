@@ -1,11 +1,10 @@
-package io.bandpilot.app
+﻿package io.bandpilot.app
 
 import android.app.Application
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.test.core.app.ApplicationProvider
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,7 +18,7 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowApplication
 import org.robolectric.shadows.ShadowDialog
 
-/** Android 10（API 29）兼容冒烟测试：minSdk 29 下启动、弹窗、四页切换、下发基站卡片均正常。 */
+/** Android 10（API 29）兼容冒烟测试：minSdk 29 下无开屏广告直接启动、四页切换、下发基站卡片均正常。 */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [29], qualifiers = "w393dp-h851dp-xxhdpi")
@@ -46,21 +45,15 @@ class Android10SmokeTest {
     }
 
     @Test
-    fun android10_launches_showsPoster_andAllPagesWork() {
+    fun android10_launches_withoutAd_andAllPagesWork() {
         grant()
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-        // 海报弹窗在 Android 10 上也能展示并能点 X 立即关闭
+        // 已移除开屏广告：启动后不显示任何启动弹窗，直接进入主界面
         val dialog = ShadowDialog.getLatestDialog()
-        assertNotNull("Android 10 启动后应弹出海报", dialog)
-        assertTrue(dialog.isShowing)
-        val close = findTagged(dialog.window!!.decorView, "poster_close")
-        assertNotNull("海报应有 X 关闭按钮", close)
-        close!!.performClick()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse("点 X 应立即关闭海报", dialog.isShowing)
+        assertTrue("启动后不应再出现开屏广告弹窗", dialog == null || !dialog.isShowing)
 
         val decor = activity.window.decorView
         val pageHost = findTagged(decor, "page_host")
@@ -94,3 +87,4 @@ class Android10SmokeTest {
         controller.pause().stop().destroy()
     }
 }
+

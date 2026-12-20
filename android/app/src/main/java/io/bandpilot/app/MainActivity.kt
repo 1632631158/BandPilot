@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -60,7 +61,6 @@ import io.bandpilot.app.ui.BottomNav
 import io.bandpilot.app.ui.FlowRow
 import io.bandpilot.app.ui.GlassCard
 import io.bandpilot.app.ui.IconView
-import io.bandpilot.app.ui.LaunchPoster
 import io.bandpilot.app.ui.Palette
 import io.bandpilot.app.ui.ScoreRingView
 import io.bandpilot.app.ui.SegmentedControl
@@ -108,11 +108,10 @@ class MainActivity : AppCompatActivity() {
     private var capability: RadioCapability? = null
     private var servingDetails: ServingDetails = ServingDetails()
     private var diagNodes: List<String> = emptyList()
-    private var posterDialog: android.app.Dialog? = null
     private var shizukuAsked = false
-    private var allowPoster = true
-    private var posterAttempted = false
     private var loadedOnce = false
+    private var lastRootRecheckAt = 0L
+    private var rootRecheckPosted = false
     private var permOk = false
     private var permReason = "未检查"
     private var plmnLabel = "-"
@@ -140,7 +139,7 @@ class MainActivity : AppCompatActivity() {
 
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            showPosterIfPending()
+            window.decorView.post { maybeRequestShizuku() }
             refresh()
         }
 
@@ -202,44 +201,64 @@ class MainActivity : AppCompatActivity() {
         ShizukuBridge.addPermissionListener(shizukuPermListener)
         ShizukuBridge.addBinderListener(shizukuBinderListener)
 
-        allowPoster = savedInstanceState == null
         appendLog("BandPilot ${BuildConfig.VERSION_NAME} 启动 · 数据集 ${tables.version} · 芯片 ${profile.socName}（${profile.vendorLabel()}）")
         ensurePermsThenRefresh()
-    }
-
-    /**
-     * 启动首页海报弹窗：等权限弹窗处理完再展示，5 秒倒计时结束自动关闭，可点「跳过」或 X 立即关闭；
-     * 海报关闭后再请求 Shizuku 授权，避免多个弹窗重叠。
-     */
-    private fun showPosterIfPending() {
-        if (!allowPoster || posterAttempted || isFinishing) {
-            if (!allowPoster && ::tables.isInitialized) {
-                window.decorView.postDelayed({ maybeRequestShizuku() }, 800L)
-            }
-            return
-        }
-        posterAttempted = true
-        window.decorView.post {
-            if (isFinishing) return@post
-            val d = runCatching {
-                LaunchPoster.show(this) { window.decorView.postDelayed({ maybeRequestShizuku() }, 400L) }
-            }.getOrNull()
-            posterDialog = d
-            if (d == null) window.decorView.postDelayed({ maybeRequestShizuku() }, 400L)
-        }
     }
 
     override fun onResume() {
         super.onResume()
         if (::tables.isInitialized) {
-            runOnUiThread { if (RootShell.isShizuku() != shizukuOk && RootShell.isShizuku()) onPrivilegeMaybeChanged() }
+            runOnUiThread {
+                if (RootShell.isShizuku() != shizukuOk && RootShell.isShizuku()) onPrivilegeMaybeChanged()
+                recheckRootOnReturn()
+            }
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 从 Magisk / KernelSU / APatch 授权弹窗或管理器切回时，窗口重新获焦 → 立即重查 root 状态。
+        if (hasFocus && ::tables.isInitialized) recheckRootOnReturn()
+    }
+
+    /**
+     * root 状态在运行中会变化：用户可能在 Magisk 弹窗里点了允许、或去管理器里手动放行后切回。
+     * 此时不能沿用上一次「未授权」的缓存，必须清缓存重查；发现 root 后立即重探锁频通道。
+     */
+    private fun recheckRootOnReturn() {
+        if (rootOk || !loadedOnce || isFinishing || !::tables.isInitialized) return
+        if (busy) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastRootRecheckAt < 1500L) return
+        lastRootRecheckAt = now
+        RootShell.invalidate()
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) { RootShell.isRoot() }
+            if (ok && !rootOk) {
+                // 先置位，随后 refresh() 会复用刚拿到的 root 缓存，避免「每次询问」模式下重复弹 su。
+                rootOk = true
+                appendLog("检测到 root 授权已生效，重新探测锁频通道…")
+                refresh(forceProbe = true)
+            } else if (!ok && RootShell.lastRootDiagnostic.isNotBlank()) {
+                // 仅写日志，不覆盖主界面；方便用户从「运行日志」看到 su 超时/被拒绝/路径问题。
+                appendLog("root 暂未通过：${RootShell.lastRootDiagnostic}")
+            }
+        }
+    }
+
+    /** 一次刷新结束后的轻量重查（避免弹窗刚被允许、页面还停在旧状态）。 */
+    private fun scheduleRootRecheck() {
+        if (rootOk || !loadedOnce || rootRecheckPosted || isFinishing) return
+        rootRecheckPosted = true
+        window.decorView.postDelayed({
+            rootRecheckPosted = false
+            recheckRootOnReturn()
+        }, 900L)
     }
 
     override fun onDestroy() {
         runCatching { ShizukuBridge.removePermissionListener(shizukuPermListener) }
         runCatching { ShizukuBridge.removeBinderListener(shizukuBinderListener) }
-        runCatching { if (posterDialog?.isShowing == true) posterDialog?.dismiss() }
         super.onDestroy()
     }
 
@@ -318,7 +337,9 @@ class MainActivity : AppCompatActivity() {
 
         // 滚动页面
         scrollView = ScrollView(this).apply {
-            isFillViewport = true
+            // 不开 fillViewport：让 pageHost 始终按内容高度测量，避免快速切换/首帧前 render 时
+            // 第一张 GlassCard 吃掉整屏高度、后续卡片被压成 0（频段列表整页空白）。
+            isFillViewport = false
             overScrollMode = View.OVER_SCROLL_NEVER
             clipToPadding = false
             isVerticalScrollBarEnabled = false
@@ -425,7 +446,7 @@ class MainActivity : AppCompatActivity() {
                 19, 1, if (palette.dark) 0x33FFFFFF else 0xE6FFFFFF.toInt(),
             ), palette.ripple)
             setOnClickListener {
-                if (busy) appendLog("正在执行，请等待当前任务结束") else ensurePermsThenRefresh()
+                if (busy) appendLog("正在执行，请等待当前任务结束") else ensurePermsThenRefresh(forceProbe = true)
             }
         }
         refresh.addView(IconView(this, IconView.Kind.REFRESH, 18, palette.text).also { refreshIcon = it }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
@@ -1267,7 +1288,7 @@ class MainActivity : AppCompatActivity() {
 
         // 通道能力
         val beCard = card(bottomMargin = 4)
-        beCard.add(cardHeader("锁频通道能力", "自动枚举 AT 串口（115200 + 备用波特率）→ 通用制式 → 厂商工程模式"))
+        beCard.add(cardHeader("锁频通道能力", "自动枚举 AT 串口 / MTK rild-atci（root）→ 通用制式 → 厂商工程模式"))
         for (b in registry.backends) {
             val p = probes[b.id]
             val ok = p?.available == true
@@ -1339,7 +1360,7 @@ class MainActivity : AppCompatActivity() {
                 setLineSpacing(dp(2).toFloat(), 1f)
             })
         }
-        beCard.add(tv("说明：频段锁定的入口由基带厂商决定。AT 通道可用时做频段级强锁（写入前读回 → 写入 → 回读校验 → 驻留确认；写入失败或未驻留自动恢复选网并回读确认）；AT 探测会动态枚举串口并尝试备用波特率，Shizuku 授权后自动重探。无 AT 时按策略切换 NR/LTE 制式（仅制式级），频段级可改用「厂商工程模式」手选，或按厂商通道说明使用专用工具。", 11f, palette.text3).apply {
+        beCard.add(tv("说明：频段锁定的入口由基带厂商决定。AT 通道可用时做频段级强锁（写入前读回 → 写入 → 回读校验 → 驻留确认；写入失败或未驻留自动恢复选网并回读确认）。AT 探测会动态枚举串口并尝试备用波特率；MediaTek 额外识别 AT+EPBSE/AT+EPBSEH，root 下还会尝试 rild-atci 套接字；Shizuku 授权后自动重探。无 AT 时按策略切换 NR/LTE 制式（仅制式级），频段级可改用「厂商工程模式」手选，或按厂商通道说明使用专用工具。", 11f, palette.text3).apply {
             setPadding(0, dp(8), 0, 0)
             setLineSpacing(dp(3).toFloat(), 1f)
         })
@@ -1519,7 +1540,7 @@ class MainActivity : AppCompatActivity() {
             ActionDef("主动扫描测速", "逐频段锁定 → 测速 → 恢复", IconView.Kind.RADAR, "act_sweep", palette.accent) { sweep() },
             ActionDef("被动观测 90 秒", "不锁频，移动中采样", IconView.Kind.GAUGE, "act_observe", palette.accent2) { observeOnly() },
             ActionDef("一键测速", "当前网络真实吞吐", IconView.Kind.BOLT, "act_speed", palette.accent3) { quickSpeed() },
-            ActionDef("刷新诊断", "重读小区与通道能力", IconView.Kind.REFRESH, "act_refresh", palette.accent2) { ensurePermsThenRefresh() },
+            ActionDef("刷新诊断", "重读小区与通道能力", IconView.Kind.REFRESH, "act_refresh", palette.accent2) { ensurePermsThenRefresh(forceProbe = true) },
             ActionDef("厂商工程模式", "手工勾选 / 限制频段", IconView.Kind.SLIDERS, "act_engineer", palette.accent) { openEngineerMode() },
             ActionDef("系统 RadioInfo", "拨号盘工程菜单", IconView.Kind.INFO, "act_radio", palette.accent2) { openRadioInfo() },
             ActionDef("导出报告", "复制到 Download/BandPilot", IconView.Kind.EXPORT, "act_export", palette.accent3) { exportToSdcard() },
@@ -1686,29 +1707,31 @@ class MainActivity : AppCompatActivity() {
     // 权限与刷新
     // =======================================================================
 
-    private fun ensurePermsThenRefresh() {
+    private fun ensurePermsThenRefresh(forceProbe: Boolean = false) {
         val need = listOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.ACCESS_FINE_LOCATION)
             .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (need.isEmpty()) {
-            showPosterIfPending()
-            refresh()
+            window.decorView.post { maybeRequestShizuku() }
+            refresh(forceProbe)
         } else {
             permLauncher.launch(need.toTypedArray())
         }
     }
 
-    private fun refresh() {
+    private fun refresh(forceProbe: Boolean = false) {
         if (busy) return
         setBusy(true, "读取设备与网络状态…")
         lifecycleScope.launch {
             try {
                 val d: RefreshData = withContext(Dispatchers.IO) {
-                    RootShell.invalidate()
+                    // root 已确认时复用缓存（避免 Magisk「每次询问」模式重复弹窗）；
+                    // root 尚未确认时，手动刷新/重探才清缓存重试；授权弹窗返回后的重查由 onResume/获焦触发。
+                    if (forceProbe && !rootOk) RootShell.invalidate()
                     val root = RootShell.isRoot()
                     val shizuku = RootShell.isShizuku()
                     val cellList = monitor.snapshot(tables)
-                    // 每次刷新诊断都重新探测：串口动态枚举、波特率兜底与 Shizuku 授权状态均即时生效。
-                    registry.invalidate()
+                    // 自动刷新复用缓存；只有手动「刷新诊断」/顶部刷新按钮才强制重新枚举串口与命令族。
+                    if (forceProbe) registry.invalidate()
                     val ps = runCatching { registry.probes }
                         .getOrElse { emptyMap<String, ProbeResult>() }
                     val perm = monitor.permissionState()
@@ -1779,11 +1802,16 @@ class MainActivity : AppCompatActivity() {
                     "刷新完成：${cells.size} 个小区 · 芯片 ${profile.socName}（${profile.vendorLabel()}）· 特权 ${RootShell.privilegeLabel()}" +
                         " · 运营商 ${carrier?.name ?: "未识别"}（${d.match.basis}$manualTag）· 策略 ${strategy.label}（$modeTag）"
                 )
+                if (!d.root && !d.shizuku) {
+                    appendLog("root 检测未通过：${RootShell.lastRootDiagnostic.ifBlank { "su 无响应或未授权" }}")
+                }
+                scheduleRootRecheck()
             } catch (t: Throwable) {
                 // 刷新链路任何异常都不许把进程带走，留在日志里给人看
                 appendLog("刷新失败：${t.javaClass.simpleName}: ${t.message}")
                 setBusy(false)
                 runCatching { updateHeader() }
+                scheduleRootRecheck()
             }
         }
     }

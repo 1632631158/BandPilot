@@ -1,10 +1,13 @@
-﻿# BandPilot 1.3.2 更新说明（修复 root 授权后仍显示未授权）
+# BandPilot 1.3.2 更新说明（修复 root 授权后仍显示未授权）
 
 versionCode **12** / versionName **1.3.2** / minSdk **29（Android 10+）** / targetSdk 35。
 签名证书与 1.0.x / 1.1.0 / 1.2.0–1.3.1 完全一致（SHA-256 `0ee6c8e49203e7dcc6ac5b91bae243fa336c26e155f82583dcccde5aa730bf44`），可直接覆盖 1.3.1 安装。
 
 APK：[`dist/BandPilot-1.3.2-android10plus.apk`](../dist/BandPilot-1.3.2-android10plus.apk)
 APK SHA-256：`0d23ec94f718029eae40caa3c5794ad58270a1857881c5d836f2ec5b54fa6571`
+
+iOS IPA：[`dist/BandPilot-1.3.2-unsigned.ipa`](../dist/BandPilot-1.3.2-unsigned.ipa)
+IPA SHA-256：`e3828da3392d56f69eec734ce7581f182b6f7bd8190890a5c1cd7a2263900818`
 
 ## 1. 问题：已经给了 root，App 仍显示「未授权」
 
@@ -57,6 +60,8 @@ APK SHA-256：`0d23ec94f718029eae40caa3c5794ad58270a1857881c5d836f2ec5b54fa6571`
 - Android 单元测试 **49 项全过**（原 47 项 + `RootProbeTest` 2 项，覆盖 Magisk/KernelSU/APatch 的 `uid=0` 输出和非 root 误判）。
 - `verify_tables.py` 468 项通过。
 - APK：`versionCode 12 / versionName 1.3.2 / minSdk 29`；`apksigner` 通过；签名证书 SHA-256 不变。
+- **Android CI**：GitHub Actions `Build Android APK` [run 50594486196](https://github.com/budongdaimadejilao/BandPilot/actions/runs/50594486196) 成功。
+- **iOS CI**：GitHub Actions `Build iOS IPA` [run 50594486250](https://github.com/budongdaimadejilao/BandPilot/actions/runs/50594486250) 成功；IPA 1.3.2 build 12，bundle `io.bandpilot.app`，arm64，MinimumOSVersion 16.0，134699 字节；包内仅 `BandPilot`、`Info.plist`、`carrier_bands.json`、`PkgInfo`，不含 `launch_poster*`。
 - 构建环境未连接真机，root 授权弹窗与厂商 ROM 的真机交互行为以实际设备为准；root 失败原因会直接显示在运行日志中。
 
 

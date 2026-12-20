@@ -47,18 +47,21 @@
 
 ## 下载与安装
 
-当前版本：**1.3.2「修复 root 授权后未识别」**（versionCode 12，Android 10+，minSdk 29；修复授权后 root 状态不刷新、su 弹窗 5 秒超时、部分 root 管理器 su 路径/语法不兼容；保留 1.3.1 的频段排行页修复、去广告与 MediaTek root 锁频；主界面布局保持不变）。
+当前版本：**1.3.2「修复 root 授权后未识别」**（Android versionCode 12 / minSdk 29；iOS 1.3.2 build 12，CI 构建未签名 IPA；修复 root 授权后状态不刷新、su 弹窗 5 秒超时、部分 root 管理器 su 路径/语法不兼容；保留 1.3.1 的频段排行页修复、去广告与 MediaTek root 锁频；主界面布局保持不变）。
 
 | 文件 | 位置 |
 | --- | --- |
 | 安装包 APK | [`dist/BandPilot-1.3.2-android10plus.apk`](dist/BandPilot-1.3.2-android10plus.apk) |
 | APK SHA-256 | `0d23ec94f718029eae40caa3c5794ad58270a1857881c5d836f2ec5b54fa6571` |
 | 校验和文件 | [`dist/BandPilot-1.3.2-android10plus.apk.sha256`](dist/BandPilot-1.3.2-android10plus.apk.sha256) |
+| iOS 未签名 IPA | [`dist/BandPilot-1.3.2-unsigned.ipa`](dist/BandPilot-1.3.2-unsigned.ipa) |
+| IPA SHA-256 | `e3828da3392d56f69eec734ce7581f182b6f7bd8190890a5c1cd7a2263900818` |
+| IPA 校验和文件 | [`dist/BandPilot-1.3.2-unsigned.ipa.sha256`](dist/BandPilot-1.3.2-unsigned.ipa.sha256) |
 | 安装说明 | [`docs/INSTALL.md`](docs/INSTALL.md) |
 | 更新说明 1.3.2 | [`docs/RELEASE_NOTES-1.3.2.md`](docs/RELEASE_NOTES-1.3.2.md) |
 | 更新说明 1.3.1 | [`docs/RELEASE_NOTES-1.3.1.md`](docs/RELEASE_NOTES-1.3.1.md) |
 | 更新说明 1.3.0 | [`docs/RELEASE_NOTES-1.3.0.md`](docs/RELEASE_NOTES-1.3.0.md) |
-| iOS 工程源码 | [`ios/`](ios/)（同步去除启动弹窗、版本 1.3.2；IPA 可在 macOS 或 CI 构建） |
+| iOS 工程源码 | [`ios/`](ios/)（版本 1.3.2，已去除启动弹窗；IPA 已由 CI 构建，见上） |
 | 更新说明 1.2.4 | [`docs/RELEASE_NOTES-1.2.4.md`](docs/RELEASE_NOTES-1.2.4.md) |
 | 更新说明 1.2.3 | [`docs/RELEASE_NOTES-1.2.3.md`](docs/RELEASE_NOTES-1.2.3.md) |
 | 更新说明 1.2.2 | [`docs/RELEASE_NOTES-1.2.2.md`](docs/RELEASE_NOTES-1.2.2.md) |
@@ -108,7 +111,8 @@
 - **修复**：su 等待 5s → 8s；`onResume` / `onWindowFocusChanged(true)` 清 root 缓存并重查；刷新后 900ms 补一次轻量重查；检出 root 立即 `refresh(forceProbe = true)` 重探通道。
 - **兼容**：严格按独立 `uid=0` 判定；支持 `su -c id`、`su 0 id` 及 `/system/bin/su`、`/debug_ramdisk/su`、`/data/adb/ksu/bin/su`、`/data/adb/ap/bin/su` 等路径，覆盖 Magisk / KernelSU / APatch。
 - **诊断**：失败原因写入 `RootShell.lastRootDiagnostic` 并追加到工具页运行日志（超时 / 被拒绝 / 路径问题）。
-- **验证**：49 项 Android 单测全过（新增 `RootProbeTest` 2 项）；`verify_tables.py` 468 项通过；APK versionCode 12 / 1.3.2，签名证书不变。
+- **iOS**：源码同步 1.3.2、无开屏弹窗；GitHub Actions `Build iOS IPA`（[run 50594486250](https://github.com/budongdaimadejilao/BandPilot/actions/runs/50594486250)）成功构建 `BandPilot-1.3.2-unsigned.ipa`（1.3.2 build 12，bundle `io.bandpilot.app`，arm64，MinimumOSVersion 16.0）。
+- **验证**：49 项 Android 单测全过（新增 `RootProbeTest` 2 项）；`verify_tables.py` 468 项通过；APK versionCode 12 / 1.3.2，签名证书不变；Android CI ([run 50594486196](https://github.com/budongdaimadejilao/BandPilot/actions/runs/50594486196)) 与 iOS CI 均成功。
 - 详细见 [`docs/RELEASE_NOTES-1.3.2.md`](docs/RELEASE_NOTES-1.3.2.md)。
 
 ## 1.3.1 更新亮点（历史）

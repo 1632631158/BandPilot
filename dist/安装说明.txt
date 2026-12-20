@@ -11,8 +11,10 @@
 | --- | --- |
 | [`dist/BandPilot-1.3.2-android10plus.apk`](../dist/BandPilot-1.3.2-android10plus.apk) | 安装包，minSdk 29 / Android 10 及以上，versionCode 12 |
 | [`dist/BandPilot-1.3.2-android10plus.apk.sha256`](../dist/BandPilot-1.3.2-android10plus.apk.sha256) | APK 校验和 |
+| [`dist/BandPilot-1.3.2-unsigned.ipa`](../dist/BandPilot-1.3.2-unsigned.ipa) | iOS 16+ 未签名 IPA（1.3.2 build 12，arm64，CI 构建） |
+| [`dist/BandPilot-1.3.2-unsigned.ipa.sha256`](../dist/BandPilot-1.3.2-unsigned.ipa.sha256) | IPA 校验和 |
 | [`dist/adb_install.bat`](../dist/adb_install.bat) | 插 USB 后双击：空间诊断 + root 兜底安装 |
-| [`ios/`](../ios/) | iOS 16+ 工程源码（1.3.2，已去除启动弹窗；IPA 在 macOS/CI 构建） |
+| [`ios/`](../ios/) | iOS 16+ 工程源码（1.3.2，已去除启动弹窗） |
 | [`docs/RELEASE_NOTES-1.3.2.md`](RELEASE_NOTES-1.3.2.md) | root 识别修复与排查步骤 |
 | [`docs/RELEASE_NOTES-1.3.1.md`](RELEASE_NOTES-1.3.1.md) | 频段页空白修复与根因 |
 | [`docs/RELEASE_NOTES-1.3.0.md`](RELEASE_NOTES-1.3.0.md) | 去广告与 root 锁频增强 |
@@ -35,7 +37,8 @@
 校验值应与 `.sha256` 一致：
 
 ```text
-0d23ec94f718029eae40caa3c5794ad58270a1857881c5d836f2ec5b54fa6571
+APK  0d23ec94f718029eae40caa3c5794ad58270a1857881c5d836f2ec5b54fa6571
+IPA  e3828da3392d56f69eec734ce7581f182b6f7bd8190890a5c1cd7a2263900818
 ```
 
 ## 首次启动
@@ -54,9 +57,9 @@
 
 ## iOS 安装
 
-- iPhone 端源码已同步 1.3.2 并移除启动弹窗；在 macOS 上运行 `ios/build_ipa.sh`，或由 GitHub Actions 生成 `BandPilot-1.3.2-unsigned.ipa`。
+- iPhone 端源码已同步 1.3.2 并移除启动弹窗；GitHub Actions `Build iOS IPA` 已成功构建 `BandPilot-1.3.2-unsigned.ipa`（1.3.2 build 12，bundle `io.bandpilot.app`，arm64，MinimumOSVersion 16.0，包内不含 `launch_poster*`）。
 - 用 Sideloadly / ESign / AltStore 等以自己的 Apple 开发者证书重签后侧载。未签名 IPA 直接安装会失败。
-- 既有 1.2.4 的未签名 IPA 仍在 `dist/` 中仅作历史对照。
+- 也可在 macOS 上运行 `ios/build_ipa.sh` 自行重建；既有 1.2.4 的未签名 IPA 仍在 `dist/` 中仅作历史对照。
 
 ## 签名与升级
 
